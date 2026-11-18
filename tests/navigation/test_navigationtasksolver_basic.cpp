@@ -104,7 +104,7 @@ TEST(NavigationTaskSolver_Basic, Execute_ReturnsFalse_WhenNoSp3OrEmpty) {
    EXPECT_FALSE(solver.execute(ctx));
 }
 
-TEST(NavigationTaskSolver_Basic, Execute_ReturnsTrue_WhenResidualErrorsEmpty) {
+TEST(NavigationTaskSolver_Basic, Execute_ReturnsFalse_WhenResidualErrorsEmpty) {
    pipeline::Context ctx{};
 
    DataManager::Config cfg{};
@@ -113,15 +113,15 @@ TEST(NavigationTaskSolver_Basic, Execute_ReturnsTrue_WhenResidualErrorsEmpty) {
    dm.sp3File_ = std::make_unique<sp3::SP3_FILE>();
    ctx.dm      = &dm;
 
-   // Сделаем SP3 непустым, иначе solver вернёт false раньше
+   // dm с непустым SP3: false должен получаться именно из-за пустых невязок
    const auto ep  = QDateTime::fromString("2020-01-01T00:00:00", Qt::ISODate);
    const auto sat = makeSat(SatelliteSystem::TYPE::GPS, 999);
    dm.sp3File_->records[ep].insert(sat, makeSp3(ep, sat, 1000.0, 0.0, 0.0, 0.0));
 
-   // residualErrors пустой
+   // residualErrors пустой => «Нет данных для расчета» (navigationtasksolver.cpp:172-175)
    navsolver::NavigationTaskSolver::Config navSolverCfg{};
    NavigationTaskSolver solver{ navSolverCfg };
-   EXPECT_TRUE(solver.execute(ctx));
+   EXPECT_FALSE(solver.execute(ctx));
 }
 
 // -----------------------------
