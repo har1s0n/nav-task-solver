@@ -62,6 +62,11 @@ static double dotHdx(const std::array<double, 4>& H, const std::array<double, 4>
    return H[0] * dx[0] + H[1] * dx[1] + H[2] * dx[2] + H[3] * dx[3];
 }
 
+// Масштаб координат НКА в E2E-тестах (параметр испытания, утверждён 2026-11-18): решатель
+// отбрасывает НКА с |r| < 1e6 м (navigationtasksolver.cpp:219). Пользователь в начале
+// координат, поэтому направления, H и ожидаемые δx от масштаба не зависят.
+static constexpr double kSatScale_m = 1.0e6;
+
 // -----------------------------
 // execute() guards
 // -----------------------------
@@ -120,9 +125,9 @@ TEST(NavigationTaskSolver_Basic, Execute_ReturnsTrue_WhenResidualErrorsEmpty) {
 }
 
 // -----------------------------
-// E2E: OLS fallback (нет UDRE/GIVE) => должен восстановить δx
+// E2E: СДКМ недоступна (нет UDRE) => в ctx.solutions абсолютное решение, восстанавливает δx
 // -----------------------------
-TEST(NavigationTaskSolver_E2E, OlsFallback_RecoversDxExactly_WhenResidualMatchesModel) {
+TEST(NavigationTaskSolver_E2E, AbsSolution_RecoversDxExactly_WhenSbasUnavailable) {
    pipeline::Context ctx{};
 
    DataManager::Config cfg{};
@@ -131,10 +136,11 @@ TEST(NavigationTaskSolver_E2E, OlsFallback_RecoversDxExactly_WhenResidualMatches
    dm.sp3File_ = std::make_unique<sp3::SP3_FILE>();
    ctx.dm      = &dm;
 
-   // Конфиг: WLS пытаемся, но UDRE/GIVE нет => должна сработать OLS fallback
+   // UDRE нет (requireUdre = true по умолчанию) => режим СДКМ не строится, в ctx.solutions
+   // попадает абсолютное решение по deltaSp3 (navigationtasksolver.cpp:427-429)
    NavigationTaskSolver::Config scfg;
-   scfg.preferWls     = true;
-   scfg.fallbackToOls = true;
+   // Спутники теста — GPS: без явного режима умолчание GLO_ONLY их отсеет
+   scfg.constellation = NavigationTaskSolver::Config::GPS_ONLY;
 
    NavigationTaskSolver solver(scfg);
 
@@ -151,11 +157,11 @@ TEST(NavigationTaskSolver_E2E, OlsFallback_RecoversDxExactly_WhenResidualMatches
    };
 
    const std::array<COORD_XYZ, 5> satPos = {
-      COORD_XYZ{ 10.0, 0.0,   0.0           },
-      COORD_XYZ{ 5.0,  5.0,   0.0           },
-      COORD_XYZ{ 5.0,  -5.0,  0.0           },
-      COORD_XYZ{ 5.0,  0.0,   5.0           },
-      COORD_XYZ{ 5.0,  0.0,   -5.0          }
+      COORD_XYZ{ 10.0 * kSatScale_m, 0.0,                0.0                },
+      COORD_XYZ{ 5.0 * kSatScale_m,  5.0 * kSatScale_m,  0.0                },
+      COORD_XYZ{ 5.0 * kSatScale_m,  -5.0 * kSatScale_m, 0.0                },
+      COORD_XYZ{ 5.0 * kSatScale_m,  0.0,                5.0 * kSatScale_m  },
+      COORD_XYZ{ 5.0 * kSatScale_m,  0.0,                -5.0 * kSatScale_m }
    };
 
    for (int i = 0; i < 5; ++i) {
@@ -174,9 +180,10 @@ TEST(NavigationTaskSolver_E2E, OlsFallback_RecoversDxExactly_WhenResidualMatches
 
       residuals.push_back(ResidualError{
          .satellite = sats[i],
-         .deltaSp3  = 0.0,
+         .deltaSp3  = y,   // сигнал абсолютного режима
          .deltaSdcm = 0.0,
-         .residual  = y
+         .residual  = 0.0, // режим СДКМ дал бы δx = 0: тест различает, какое решение сохранено
+         .satEcef   = satPos[i]
       });
    }
 
@@ -240,6 +247,8 @@ TEST(NavigationTaskSolver_E2E, WlsOnly_Succeeds_WhenUdreGiveNotRequired) {
    scfg.fallbackToOls         = false;
    scfg.weightCfg.requireUdre = false;
    scfg.weightCfg.requireGive = false;
+   // Спутники теста — GPS: без явного режима умолчание GLO_ONLY их отсеет
+   scfg.constellation         = NavigationTaskSolver::Config::GPS_ONLY;
 
    NavigationTaskSolver solver(scfg);
 
@@ -254,10 +263,10 @@ TEST(NavigationTaskSolver_E2E, WlsOnly_Succeeds_WhenUdreGiveNotRequired) {
    };
 
    const std::array<COORD_XYZ, 4> satPos = {
-      COORD_XYZ{ 10.0, 0.0,   0.0          },
-      COORD_XYZ{ 5.0,  5.0,   0.0          },
-      COORD_XYZ{ 5.0,  -5.0,  0.0          },
-      COORD_XYZ{ 5.0,  0.0,   5.0          }
+      COORD_XYZ{ 10.0 * kSatScale_m, 0.0,                0.0               },
+      COORD_XYZ{ 5.0 * kSatScale_m,  5.0 * kSatScale_m,  0.0               },
+      COORD_XYZ{ 5.0 * kSatScale_m,  -5.0 * kSatScale_m, 0.0               },
+      COORD_XYZ{ 5.0 * kSatScale_m,  0.0,                5.0 * kSatScale_m }
    };
 
    for (int i = 0; i < 4; ++i) {
@@ -275,7 +284,8 @@ TEST(NavigationTaskSolver_E2E, WlsOnly_Succeeds_WhenUdreGiveNotRequired) {
          .satellite = sats[i],
          .deltaSp3  = 0.0,
          .deltaSdcm = 0.0,
-         .residual  = dotHdx(H, dxTrue)
+         .residual  = dotHdx(H, dxTrue),
+         .satEcef   = satPos[i]
       });
    }
 
@@ -307,6 +317,8 @@ TEST(NavigationTaskSolver_E2E, WlsOnly_Fails_WhenUdreGiveRequiredButNoData) {
    scfg.fallbackToOls         = false;
    scfg.weightCfg.requireUdre = true;
    scfg.weightCfg.requireGive = true;
+   // Спутники теста — GPS: без явного режима умолчание GLO_ONLY их отсеет
+   scfg.constellation         = NavigationTaskSolver::Config::GPS_ONLY;
 
    NavigationTaskSolver solver(scfg);
 
@@ -314,15 +326,17 @@ TEST(NavigationTaskSolver_E2E, WlsOnly_Fails_WhenUdreGiveRequiredButNoData) {
    const auto p  = makePointECEF(0, 0, 0);
 
    const auto sat = makeSat(SatelliteSystem::TYPE::GPS, 901);
-   dm.sp3File_->records[ep].insert(sat, makeSp3(ep, sat, 10.0, 0.0, 0.0, 0.0));
+   const COORD_XYZ r0{ 10.0 * kSatScale_m, 0.0, 0.0 };
+   dm.sp3File_->records[ep].insert(sat, makeSp3(ep, sat, r0.x, r0.y, r0.z, 0.0));
 
-   ctx.residualErrors[ep][p] = { ResidualError{ sat, 0.0, 0.0, 1.0 } };
+   ctx.residualErrors[ep][p] = { ResidualError{ sat, 0.0, 0.0, 1.0, r0 } };
 
    // Нужно >=4, иначе модуль отсекает раньше. Добавим 3 фейковых, но без UDRE/GIVE всё равно WLS невозможен.
    for (int prn = 902; prn <= 904; ++prn) {
-      const auto s = makeSat(SatelliteSystem::TYPE::GPS, prn);
-      dm.sp3File_->records[ep].insert(s, makeSp3(ep, s, 5.0, prn - 902, 0.0, 0.0));
-      ctx.residualErrors[ep][p].push_back(ResidualError{ s, 0.0, 0.0, 1.0 });
+      const auto      s = makeSat(SatelliteSystem::TYPE::GPS, prn);
+      const COORD_XYZ r{ 5.0 * kSatScale_m, (prn - 902) * kSatScale_m, 0.0 };
+      dm.sp3File_->records[ep].insert(s, makeSp3(ep, s, r.x, r.y, r.z, 0.0));
+      ctx.residualErrors[ep][p].push_back(ResidualError{ s, 0.0, 0.0, 1.0, r });
    }
 
    ASSERT_TRUE(solver.execute(ctx));
