@@ -819,8 +819,16 @@ void SBASCorrectionStore::buildTimelines() {
       if (auto m = std::dynamic_pointer_cast<MSG_IONOSPHERIC_DELAY_CORRECTIONS> (r)) {
          const IonoBandSnapshot* snap = nullptr;
 
+         // Обход по ссылке на хранимый вектор: snap указывает в ionoBands_, а не во
+         // временную копию из value(), которая разрушается после цикла.
+         const auto bandIt = ionoBands_.constFind(m->numberBand);
+
+         if (bandIt == ionoBands_.cend()) {
+            continue;
+         }
+
          // Ослаблена привязка ко времени: ищем узлы по совпадению IODI в нужной зоне.
-         for (const auto& s : ionoBands_.value(m->numberBand)) {
+         for (const auto& s : bandIt.value()) {
             if (s.iodi == m->iod) {
                snap = &s;
 
