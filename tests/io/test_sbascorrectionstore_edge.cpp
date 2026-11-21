@@ -252,8 +252,8 @@ TEST(SBASCorrectionStore_Edge, Iono_OnNode_ReturnsNodeValue) {
    EXPECT_NEAR(vd, 7.0, 1e-12);
 }
 
-// ---------- IONO: отсутствует один из узлов клетки -> отказ (нет интерполяции) ----------
-TEST(SBASCorrectionStore_Edge, Iono_MissingNode_Fails) {
+// ---------- IONO: в маске три узла клетки -> 3-точечная интерполяция (ИКД СДКМ, И.3.2.1, шаг 2) ----------
+TEST(SBASCorrectionStore_Edge, Iono_MissingNode_ThreePointInterp) {
    SBASCorrectionStore st;
 
    // 18: три узла (нет 4-го)
@@ -287,8 +287,10 @@ TEST(SBASCorrectionStore_Edge, Iono_MissingNode_Fails) {
    bool   ok = st.ionoVerticalAt(qDegreesToRadians(10.5), qDegreesToRadians(20.5),
                                  T("2025-01-01 00:01:00"), vd, var);
    ASSERT_TRUE(ok);
+   // (И.18): W1 = ypp = 0.5, W2 = 1 − xpp − ypp = 0, W3 = xpp = 0.5 → τ = 0.5·6 + 0·2 + 0.5·4 = 5 м
    EXPECT_NEAR(vd,  5.0,   1e-12);
-   EXPECT_NEAR(var, 0.125, 1e-12);
+   // σ²_UIVE = Σ Wn·σ²n,ionogrid (И.36) = 0.5·0.25 + 0·0.25 + 0.5·0.25 = 0.25 м²
+   EXPECT_NEAR(var, 0.25,  1e-12);
 }
 
 // ---------- LongTerm: выбор по смене FAST IODP ----------
