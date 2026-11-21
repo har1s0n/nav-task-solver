@@ -65,20 +65,23 @@ TEST(SBASCorrectionStore, FastUdreDegradation) {
 
    m1->activePsps = { 10 };
    { MSG_PRN_MASK::Satelite_PRN s; s.satId = 10; s.systemSat = PURPOSE_SYSTEM::GPS; m1->satelites = { s }; }
+   m1->iodp = 2; // = IODP сообщений (ИКД СДКМ, Г.6.2.2)
    st.parsed_[MESSAGE_TYPE::PRN_MASK].push_back(m1);
 
    // FAST type2 с UDREI и iodf/iodp
+   // satNum — порядковый номер НКА в маске (ИКД СДКМ, §7.2), а не номер ПСП
    auto f2 = makeMsg<MSG_FAST_CORRECTIONS> ("2025-01-01 00:00:10");
    f2->iodf = 1; f2->iodp = 2;
    { MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION s;
-     s.satNum      = 10; s.UDREI = 4; s.UDREI_meters = 4.0; s.sigma_UDREI = 1.0; s.doNotUse = false;
+     s.satNum      = 1; s.UDREI = 4; s.UDREI_meters = 4.0; s.sigma_UDREI = 1.0; s.doNotUse = false;
      f2->satelites = { s }; }
    st.parsed_[MESSAGE_TYPE::FAST_CORRECTIONS_2].push_back(f2);
 
    // DEG (Type 7): a=0.02 м/с, updateInterval не принципиален
    auto d7 = makeMsg<MSG_FAST_CORRECTION_DEGRADATION_FACTOR> ("2025-01-01 00:00:15");
+   d7->iodp = 2;
    { MSG_FAST_CORRECTION_DEGRADATION_FACTOR::Satelite_PRN_FCD s;
-     s.satNum      = 10; s.a = 0.02; s.updateInterval = 120; s.doNotUse = false;
+     s.satNum      = 1; s.a = 0.02; s.updateInterval = 120; s.doNotUse = false;
      d7->satelites = { s }; }
    st.parsed_[MESSAGE_TYPE::FAST_CORRECTION_DEGRADATION_FACTOR].push_back(d7);
 
@@ -86,8 +89,9 @@ TEST(SBASCorrectionStore, FastUdreDegradation) {
 
    Satellite sat(10, SatelliteSystem::TYPE::GPS);
 
+   // Запрос через 10 с после MT2: UDREI действует 18 с (ИКД СДКМ, табл. Г.2)
    // Базовая σ^2 из UDRE (1.0 м^2)
-   auto s2 = st.udreSigma_m2(sat, T("2025-01-01 00:02:00"));
+   auto s2 = st.udreSigma_m2(sat, T("2025-01-01 00:00:20"));
    ASSERT_TRUE(s2.has_value());
    EXPECT_NEAR(*s2, 1.0, 1e-9);
 
@@ -95,8 +99,8 @@ TEST(SBASCorrectionStore, FastUdreDegradation) {
    // ИКД СДКМ ред. 2.0, И.4.4 ф. (И.29); проверка вернётся с исправлением формулы.
 
    // fastIodf/iodp
-   auto iodf = st.fastIodf(sat, T("2025-01-01 00:02:00"));
-   auto iodp = st.fastIodp(sat, T("2025-01-01 00:02:00"));
+   auto iodf = st.fastIodf(sat, T("2025-01-01 00:00:20"));
+   auto iodp = st.fastIodp(sat, T("2025-01-01 00:00:20"));
    ASSERT_TRUE(iodf.has_value()); ASSERT_TRUE(iodp.has_value());
    EXPECT_EQ(*iodf, 1); EXPECT_EQ(*iodp, 2);
 }

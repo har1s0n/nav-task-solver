@@ -116,18 +116,20 @@ TEST(SBASCorrectionStore_Edge, IntegrityOnly_BaseEqualsEff) {
    st.parsed_[MESSAGE_TYPE::PRN_MASK].push_back(m1);
 
    // INTEGRITY Type 6: UDRE без FAST
+   // satNum — порядковый номер НКА в маске (ИКД СДКМ, §7.2), а не номер ПСП
    auto t6 = makeMsg<MSG_INTEGRITY_INFORMATION> ("2025-01-01 00:00:05");
    t6->iodfi = { 0, 0, 0, 0 };
    MSG_INTEGRITY_INFORMATION::Satelite_PRN_UDREI u{};
-   u.satNum      = 10; u.UDREI = 3; u.UDREI_meters = 3.0; u.sigma_UDREI = 0.75; u.doNotUse = false;
+   u.satNum      = 1; u.UDREI = 3; u.UDREI_meters = 3.0; u.sigma_UDREI = 0.75; u.doNotUse = false;
    t6->satelites = { u };
    st.parsed_[MESSAGE_TYPE::INTEGRITY_INFORMATION].push_back(t6);
 
    st.buildCorrectionIndex();
 
    Satellite s(10, SatelliteSystem::TYPE::GPS);
-   auto base = st.udreSigma_m2(s, T("2025-01-01 00:01:00"));
-   auto eff  = st.udreSigmaEff_m2(s, T("2025-01-01 00:01:00"));
+   // Запрос через 10 с после MT6: UDREI действует 18 с (ИКД СДКМ, табл. Г.2)
+   auto base = st.udreSigma_m2(s, T("2025-01-01 00:00:15"));
+   auto eff  = st.udreSigmaEff_m2(s, T("2025-01-01 00:00:15"));
    ASSERT_TRUE(base.has_value());
    ASSERT_TRUE(eff.has_value());
    EXPECT_NEAR(*base, *eff, 1e-12);
@@ -142,28 +144,32 @@ TEST(SBASCorrectionStore_Edge, DegradationZero_NoGrowth) {
 
    m1->activePsps = { 10 };
    { MSG_PRN_MASK::Satelite_PRN s; s.satId = 10; s.systemSat = PURPOSE_SYSTEM::GPS; m1->satelites = { s }; }
+   m1->iodp = 2; // = IODP сообщений (ИКД СДКМ, Г.6.2.2)
    st.parsed_[MESSAGE_TYPE::PRN_MASK].push_back(m1);
 
    // FAST (обновление в 00:00:10)
+   // satNum — порядковый номер НКА в маске (ИКД СДКМ, §7.2), а не номер ПСП
    auto f2 = makeMsg<MSG_FAST_CORRECTIONS> ("2025-01-01 00:00:10");
    f2->iodf = 1; f2->iodp = 2;
    MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION sat{};
-   sat.satNum    = 10; sat.UDREI = 4; sat.UDREI_meters = 4.0; sat.sigma_UDREI = 1.0; sat.doNotUse = false;
+   sat.satNum    = 1; sat.UDREI = 4; sat.UDREI_meters = 4.0; sat.sigma_UDREI = 1.0; sat.doNotUse = false;
    f2->satelites = { sat };
    st.parsed_[MESSAGE_TYPE::FAST_CORRECTIONS_2].push_back(f2);
 
    // DEG: a=0
    auto d7 = makeMsg<MSG_FAST_CORRECTION_DEGRADATION_FACTOR> ("2025-01-01 00:00:15");
+   d7->iodp = 2;
    MSG_FAST_CORRECTION_DEGRADATION_FACTOR::Satelite_PRN_FCD d{};
-   d.satNum      = 10; d.a = 0.0; d.updateInterval = 120; d.doNotUse = false;
+   d.satNum      = 1; d.a = 0.0; d.updateInterval = 120; d.doNotUse = false;
    d7->satelites = { d };
    st.parsed_[MESSAGE_TYPE::FAST_CORRECTION_DEGRADATION_FACTOR].push_back(d7);
 
    st.buildCorrectionIndex();
 
    Satellite s(10, SatelliteSystem::TYPE::GPS);
-   auto base = st.udreSigma_m2(s,  T("2025-01-01 00:02:00"));
-   auto eff  = st.udreSigmaEff_m2(s, T("2025-01-01 00:02:00"));
+   // Запрос через 10 с после MT2: UDREI действует 18 с (ИКД СДКМ, табл. Г.2)
+   auto base = st.udreSigma_m2(s,  T("2025-01-01 00:00:20"));
+   auto eff  = st.udreSigmaEff_m2(s, T("2025-01-01 00:00:20"));
    ASSERT_TRUE(base.has_value());
    ASSERT_TRUE(eff.has_value());
    EXPECT_NEAR(*base, *eff, 1e-12);
