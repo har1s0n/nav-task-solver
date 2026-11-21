@@ -77,29 +77,41 @@ TEST(SBASCorrectionStore_Edge, PRNMaskRemapLocalIndex) {
 TEST(SBASCorrectionStore_Edge, UDRE_DoNotUse_Ignored) {
    SBASCorrectionStore st;
 
-   // PRN (локальный 10 -> GPS:10)
+   // PRN (локальный 10 -> GPS:10, 11 -> GPS:11 — контрольный)
    auto m1 = makeMsg<MSG_PRN_MASK> ("2025-01-01 00:00:00");
 
-   m1->activePsps = { 10 };
-   { MSG_PRN_MASK::Satelite_PRN s; s.satId = 10; s.systemSat = PURPOSE_SYSTEM::GPS; m1->satelites = { s }; }
+   m1->activePsps = { 10, 11 };
+   { MSG_PRN_MASK::Satelite_PRN s10; s10.satId = 10; s10.systemSat = PURPOSE_SYSTEM::GPS;
+     MSG_PRN_MASK::Satelite_PRN s11; s11.satId = 11; s11.systemSat = PURPOSE_SYSTEM::GPS;
+     m1->satelites = { s10, s11 }; }
+   m1->iodp = 2; // = IODP сообщений (ИКД СДКМ, Г.6.2.2)
    st.parsed_[MESSAGE_TYPE::PRN_MASK].push_back(m1);
 
-   // FAST Type2: единственная запись с doNotUse=true
+   // FAST Type2: запись с doNotUse=true и контрольная без него
+   // satNum — порядковый номер НКА в маске (ИКД СДКМ, §7.2), а не номер ПСП
    auto f2 = makeMsg<MSG_FAST_CORRECTIONS> ("2025-01-01 00:00:10");
    f2->iodf = 1; f2->iodp = 2;
    MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION sat{};
-   sat.satNum       = 10;
+   sat.satNum       = 1;
    sat.UDREI        = 4;
    sat.UDREI_meters = 4.0;
    sat.sigma_UDREI  = 1.0;
    sat.doNotUse     = true;
-   f2->satelites    = { sat };
+   MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION ctl = sat;
+   ctl.satNum       = 2;
+   ctl.doNotUse     = false;
+   f2->satelites    = { sat, ctl };
    st.parsed_[MESSAGE_TYPE::FAST_CORRECTIONS_2].push_back(f2);
 
    st.buildCorrectionIndex();
 
+   // Запрос через 10 с после MT2: UDREI действует 18 с (ИКД СДКМ, табл. Г.2)
+   // Контрольный НКА без doNotUse даёт оценку: данные приняты стором
+   Satellite c(11, SatelliteSystem::TYPE::GPS);
+   ASSERT_TRUE(st.udreSigma_m2(c, T("2025-01-01 00:00:20")).has_value());
+
    Satellite s(10, SatelliteSystem::TYPE::GPS);
-   auto base = st.udreSigma_m2(s, T("2025-01-01 00:02:00"));
+   auto base = st.udreSigma_m2(s, T("2025-01-01 00:00:20"));
    // Ожидаем, что doNotUse ведёт к отсутствию валидной оценки
    EXPECT_FALSE(base.has_value());
 }
