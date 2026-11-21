@@ -1181,7 +1181,12 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
       { lat_ceil,  lo4                                                                                                    }
    };
 
+   // Диагностика [STORE][IONO_CELL]: координаты и статус каждого угла-кандидата
+   QStringList cornerDiag;
+
    for (const auto& cand : candidates) {
+      const auto nBefore = outCorners.size();
+
       bool foundInGrid = false;
       bool foundInObs  = false;
       bool isExpired   = false;
@@ -1257,11 +1262,34 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
          }
       }
 
-      Q_UNUSED(foundInGrid);
-      Q_UNUSED(foundInObs);
-      Q_UNUSED(isExpired);
-      Q_UNUSED(isDoNotUse);
+      // Статус угла: OK — принят; DUP — совпал с уже принятым; DNU — флаг doNotUse записи MT26;
+      // EXP — последняя запись MT26 вне срока; NOGRID — узла нет в маске MT18;
+      // NOOBS — узел в маске есть, записей MT26 нет; «?» — сочетание флагов, которого цикл выше не даёт.
+      const bool accepted  = outCorners.size() > nBefore;
+      const bool duplicate = !accepted && std::any_of(outCorners.cbegin(), outCorners.cend(), [&cand](const IonoObs& added) {
+         return (std::fabs(added.lat_rad - cand.first) < 1e-9) && (std::fabs(added.lon_rad - cand.second) < 1e-9);
+      });
+      const char* status = accepted ? "OK"
+                           : duplicate ? "DUP"
+                           : isDoNotUse ? "DNU"
+                           : isExpired ? "EXP"
+                           : !foundInGrid ? "NOGRID"
+                           : !foundInObs ? "NOOBS"
+                           : "?";
+
+      cornerDiag << QString("c%1=(%2,%3,%4)")
+         .arg(cornerDiag.size() + 1)
+         .arg(qRadiansToDegrees(cand.first),  0, 'f', 1)
+         .arg(qRadiansToDegrees(cand.second), 0, 'f', 1)
+         .arg(QLatin1String(status));
    }
+
+   qDebug().noquote() << QString("[STORE][IONO_CELL] t=%1 ipp=(%2,%3) n=%4 %5")
+      .arg(t.toString(Qt::ISODate))
+      .arg(qRadiansToDegrees(ippLat), 0, 'f', 3)
+      .arg(qRadiansToDegrees(ippLon), 0, 'f', 3)
+      .arg(outCorners.size())
+      .arg(cornerDiag.join(QLatin1Char(' ')));
 
    return outCorners.size();
 }
