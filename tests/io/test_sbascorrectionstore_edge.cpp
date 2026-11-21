@@ -300,31 +300,41 @@ TEST(SBASCorrectionStore_Edge, LongTerm_SelectByFastIodpChange) {
 
    m1->activePsps = { 10 };
    { MSG_PRN_MASK::Satelite_PRN s; s.satId = 10; s.systemSat = PURPOSE_SYSTEM::GPS; m1->satelites = { s }; }
+   m1->iodp = 1; // IODP маски; LT используется только при совпадении (ИКД СДКМ, Г.6.2.2)
    st.parsed_[MESSAGE_TYPE::PRN_MASK].push_back(m1);
 
+   // Смена IODP — новая маска MT1 с тем же составом и IODP 2
+   auto m2 = makeMsg<MSG_PRN_MASK> ("2025-01-01 00:05:00");
+
+   m2->activePsps = { 10 };
+   { MSG_PRN_MASK::Satelite_PRN s; s.satId = 10; s.systemSat = PURPOSE_SYSTEM::GPS; m2->satelites = { s }; }
+   m2->iodp = 2;
+   st.parsed_[MESSAGE_TYPE::PRN_MASK].push_back(m2);
+
    // Два FAST с разными iodp
+   // satNum и prn — порядковый номер НКА в маске (ИКД СДКМ, §7.2), а не номер ПСП
    auto fA = makeMsg<MSG_FAST_CORRECTIONS> ("2025-01-01 00:00:10");
-   fA->iodf = 1; fA->iodp = 5;
-   { MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION a{}; a.satNum = 10; a.UDREI = 2; a.UDREI_meters = 2; a.sigma_UDREI = 0.5;
+   fA->iodf = 1; fA->iodp = 1;
+   { MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION a{}; a.satNum = 1; a.UDREI = 2; a.UDREI_meters = 2; a.sigma_UDREI = 0.5;
      a.doNotUse = false; fA->satelites = { a }; }
    st.parsed_[MESSAGE_TYPE::FAST_CORRECTIONS_2].push_back(fA);
 
    auto fB = makeMsg<MSG_FAST_CORRECTIONS> ("2025-01-01 00:05:00");
-   fB->iodf = 1; fB->iodp = 7;
-   { MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION a{}; a.satNum = 10; a.UDREI = 2; a.UDREI_meters = 2; a.sigma_UDREI = 0.5;
+   fB->iodf = 1; fB->iodp = 2;
+   { MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION a{}; a.satNum = 1; a.UDREI = 2; a.UDREI_meters = 2; a.sigma_UDREI = 0.5;
      a.doNotUse = false; fB->satelites = { a }; }
    st.parsed_[MESSAGE_TYPE::FAST_CORRECTIONS_2].push_back(fB);
 
    // Два long-term 24 c разными iodp
    auto l24a = makeMsg<MSG_MIXED_CORRECTIONS_SATELLITE_ERROR> ("2025-01-01 00:01:00");
-   l24a->iodp = 5;
-   { auto c1 = std::make_shared<VELOCITY_CODE_1>(); c1->prn = 10; c1->t0 = 3600; c1->deltaEcef = { 1, 0, 0 }; c1->deltaRoc = { 0.1, 0, 0 };
+   l24a->iodp = 1;
+   { auto c1 = std::make_shared<VELOCITY_CODE_1>(); c1->prn = 1; c1->t0 = 3600; c1->deltaEcef = { 1, 0, 0 }; c1->deltaRoc = { 0.1, 0, 0 };
      c1->delta_a_f0 = 1e-6; c1->delta_a_f1 = 1e-12; l24a->satellites.push_back(c1); }
    st.parsed_[MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR].push_back(l24a);
 
    auto l24b = makeMsg<MSG_MIXED_CORRECTIONS_SATELLITE_ERROR> ("2025-01-01 00:05:10");
-   l24b->iodp = 7;
-   { auto c1 = std::make_shared<VELOCITY_CODE_1>(); c1->prn = 10; c1->t0 = 3660; c1->deltaEcef = { 2, 0, 0 }; c1->deltaRoc = { 0.2, 0, 0 };
+   l24b->iodp = 2;
+   { auto c1 = std::make_shared<VELOCITY_CODE_1>(); c1->prn = 1; c1->t0 = 3660; c1->deltaEcef = { 2, 0, 0 }; c1->deltaRoc = { 0.2, 0, 0 };
      c1->delta_a_f0 = 2e-6; c1->delta_a_f1 = 2e-12; l24b->satellites.push_back(c1); }
    st.parsed_[MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR].push_back(l24b);
 
@@ -332,16 +342,19 @@ TEST(SBASCorrectionStore_Edge, LongTerm_SelectByFastIodpChange) {
 
    Satellite sat(10, SatelliteSystem::TYPE::GPS);
 
-   // До смены FAST IODP → выбирается iodp=5
+   // До смены маски → выбирается iodp=1
    auto e1 = st.getLongTermCorrection(sat, T("2025-01-01 00:04:00"));
    ASSERT_TRUE(e1.has_value());
-   EXPECT_EQ(e1->iodp, 5);
+   EXPECT_EQ(e1->iodp, 1);
    EXPECT_NEAR(e1->deltaPos.x, 1.0, 1e-12);
 
-   // После смены FAST IODP → выбирается iodp=7
+   // 00:05:05: маска уже с IODP 2, LT с IODP 2 ещё нет, прежняя несовместима → оценки нет
+   EXPECT_FALSE(st.getLongTermCorrection(sat, T("2025-01-01 00:05:05")).has_value());
+
+   // После смены маски и прихода новой LT → выбирается iodp=2
    auto e2 = st.getLongTermCorrection(sat, T("2025-01-01 00:06:00"));
    ASSERT_TRUE(e2.has_value());
-   EXPECT_EQ(e2->iodp, 7);
+   EXPECT_EQ(e2->iodp, 2);
    EXPECT_NEAR(e2->deltaPos.x, 2.0, 1e-12);
 }
 

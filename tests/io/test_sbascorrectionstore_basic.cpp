@@ -114,23 +114,25 @@ TEST(SBASCorrectionStore, LongTermSelectionIODPAndVelocity) {
 
    m1->activePsps = { 10 };
    { MSG_PRN_MASK::Satelite_PRN s; s.satId = 10; s.systemSat = PURPOSE_SYSTEM::GPS; m1->satelites = { s }; }
+   m1->iodp = 3; // IODP маски; LT используется только при совпадении (ИКД СДКМ, Г.6.2.2)
    st.parsed_[MESSAGE_TYPE::PRN_MASK].push_back(m1);
 
-   // FAST для актуального iodp=7 (чтобы приоритет сработал)
+   // FAST с IODP маски
+   // satNum и prn — порядковый номер НКА в маске (ИКД СДКМ, §7.2), а не номер ПСП
    auto f2 = makeMsg<MSG_FAST_CORRECTIONS> ("2025-01-01 00:00:20");
-   f2->iodf = 3; f2->iodp = 7;
+   f2->iodf = 3; f2->iodp = 3;
    { MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION s;
-     s.satNum      = 10; s.UDREI = 2; s.UDREI_meters = 2.0; s.sigma_UDREI = 0.5; s.doNotUse = false;
+     s.satNum      = 1; s.UDREI = 2; s.UDREI_meters = 2.0; s.sigma_UDREI = 0.5; s.doNotUse = false;
      f2->satelites = { s }; }
    st.parsed_[MESSAGE_TYPE::FAST_CORRECTIONS_2].push_back(f2);
 
-   // LONG-TERM Type 25 (без IODP в структуре VELOCITY_CODE_* — используем s.iodp, если у вас есть; если нет — будет -1)
+   // LONG-TERM Type 25: IODP передаётся в каждом блоке VELOCITY_CODE (s.iodp)
    auto l25 = makeMsg<MSG_LONG_TERM_SATELLITE_ERROR_CORRECTIONS> ("2025-01-01 00:01:00");
    {
       // Code 1 — имеет скорость и t0
       VELOCITY_CODE_1 c1;
-      c1.prn        = 10; c1.t0 = 3600; c1.deltaEcef = { 1.0, 2.0, 3.0 }; c1.deltaRoc = { 0.1, 0.2, 0.3 };
-      c1.delta_a_f0 = 2.5e-6; c1.delta_a_f1 = 1.0e-12; c1.iodp = 8; // не совпадает с fast
+      c1.prn        = 1; c1.t0 = 3600; c1.deltaEcef = { 1.0, 2.0, 3.0 }; c1.deltaRoc = { 0.1, 0.2, 0.3 };
+      c1.delta_a_f0 = 2.5e-6; c1.delta_a_f1 = 1.0e-12; c1.iodp = 2; // чужой IODP: не совпадает с маской
       l25->satellites_code_1.push_back(c1);
    }
    st.parsed_[MESSAGE_TYPE::LONG_TERM_SATELLITE_ERROR_CORRECTIONS].push_back(l25);
@@ -138,15 +140,15 @@ TEST(SBASCorrectionStore, LongTermSelectionIODPAndVelocity) {
    // LONG-TERM Type 24 (имеет m->iodp)
    auto l24 = makeMsg<MSG_MIXED_CORRECTIONS_SATELLITE_ERROR> ("2025-01-01 00:01:30");
    {
-      l24->iodp = 7; // совпадает с fast → приоритет
+      l24->iodp = 3; // = IODP маски
       // Вставим long-term Code 1 в поле satellites (как base VELOCITY_CODE)
       auto c1 = std::make_shared<VELOCITY_CODE_1>();
-      c1->prn        = 10; c1->t0 = 3700; c1->deltaEcef = { 4.0, 5.0, 6.0 }; c1->deltaRoc = { 0.4, 0.5, 0.6 };
+      c1->prn        = 1; c1->t0 = 3700; c1->deltaEcef = { 4.0, 5.0, 6.0 }; c1->deltaRoc = { 0.4, 0.5, 0.6 };
       c1->delta_a_f0 = 3.5e-6; c1->delta_a_f1 = 2.0e-12;
       l24->satellites.push_back(c1);
       // Добавим fast часть, чтобы store заполнил таймлайн fast (не критично для этого теста)
-      l24->fast_correction.iodf = 3; l24->fast_correction.iodp = 7;
-      MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION fs; fs.satNum = 10; fs.UDREI = 2; fs.UDREI_meters = 2.0; fs.sigma_UDREI = 0.5;
+      l24->fast_correction.iodf = 3; l24->fast_correction.iodp = 3;
+      MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION fs; fs.satNum = 1; fs.UDREI = 2; fs.UDREI_meters = 2.0; fs.sigma_UDREI = 0.5;
       fs.doNotUse                    = false;
       l24->fast_correction.satelites = { fs };
    }
@@ -157,13 +159,16 @@ TEST(SBASCorrectionStore, LongTermSelectionIODPAndVelocity) {
    Satellite sat(10, SatelliteSystem::TYPE::GPS);
    auto e = st.getLongTermCorrection(sat, T("2025-01-01 00:02:00"));
    ASSERT_TRUE(e.has_value());
-   // Должен выбрать Type 24 (iodp=7 совпадает с fastIodp)
-   EXPECT_EQ(e->iodp, 7);
+   // Выбирается Type 24: самая свежая запись в окне с IODP маски
+   EXPECT_EQ(e->iodp, 3);
    EXPECT_TRUE(e->hasVelocity);
    EXPECT_NEAR(e->deltaPos.x, 4.0,     1e-12);
    EXPECT_NEAR(e->deltaVel.x, 0.4,     1e-12);
    EXPECT_NEAR(e->deltaAf0,   3.5e-6,  1e-15);
    EXPECT_NEAR(e->deltaAf1,   2.0e-12, 1e-18);
+
+   // В 00:01:15 в окне только Type 25 с чужим IODP: оценки нет (ИКД СДКМ, Г.6.2.2)
+   EXPECT_FALSE(st.getLongTermCorrection(sat, T("2025-01-01 00:01:15")).has_value());
 }
 
 // ---------- ЭТАП 4: IONO 18/26 — билинейная интерполяция ----------
