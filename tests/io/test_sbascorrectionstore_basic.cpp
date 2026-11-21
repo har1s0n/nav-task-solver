@@ -7,6 +7,7 @@
 
 #include <inav/SBAS>
 #include <memory>
+#include <optional>
 
 using namespace io;
 using namespace sbas;
@@ -57,9 +58,12 @@ TEST(SBASCorrectionStore, PrnMaskResolve) {
 }
 
 // ---------- ЭТАП 2: FAST/UDRE/DEG и udreSigmaEff ----------
-TEST(SBASCorrectionStore, FastUdreDegradation) {
-   SBASCorrectionStore st;
-
+// Стор для проверок деградации быстрых поправок: маска из одного НКА (GPS PRN 10, IODP 2);
+// MT2 в 00:00:10 — UDREI с σ²_UDRE = 1,0 м², IODF 1; MT7 в 00:00:15 — a_i = 15, t_lat = 2 с;
+// MT10 в 00:00:12 с заданным RSS_UDRE (без MT10, если значение не задано).
+// Контрольные значения посчитаны вручную по ИКД СДКМ ред. 2.0, И.4.4 ф. (И.29) при запросе
+// в 00:00:20 (t_u — время MT2 с UDREI): ε_fc = a·(t − t_u + t_lat)²/2 = 0,0058·(10 + 2)²/2 = 0,4176 м.
+static void fillDegradationCase(SBASCorrectionStore& st, std::optional<uint> rssUdre) {
    // PRN mask (локальный 10 -> GPS PRN=10)
    auto m1 = makeMsg<MSG_PRN_MASK> ("2025-01-01 00:00:00");
 
@@ -77,15 +81,27 @@ TEST(SBASCorrectionStore, FastUdreDegradation) {
      f2->satelites = { s }; }
    st.parsed_[MESSAGE_TYPE::FAST_CORRECTIONS_2].push_back(f2);
 
-   // DEG (Type 7): a=0.02 м/с, updateInterval не принципиален
+   // DEG (Type 7): a_i = 15 -> a = 0,0058 м/с² (ИКД СДКМ, табл. 26); t_lat = 2 с (табл. 25)
    auto d7 = makeMsg<MSG_FAST_CORRECTION_DEGRADATION_FACTOR> ("2025-01-01 00:00:15");
-   d7->iodp = 2;
+   d7->iodp = 2; d7->tl = 2;
    { MSG_FAST_CORRECTION_DEGRADATION_FACTOR::Satelite_PRN_FCD s;
-     s.satNum      = 1; s.a = 0.02; s.updateInterval = 120; s.doNotUse = false;
+     s.satNum      = 1; s.a_i = 15; s.a = 0.0058; s.doNotUse = false;
      d7->satelites = { s }; }
    st.parsed_[MESSAGE_TYPE::FAST_CORRECTION_DEGRADATION_FACTOR].push_back(d7);
 
+   // DEG (Type 10): RSS_UDRE (ИКД СДКМ, табл. 27)
+   if (rssUdre) {
+      auto p10 = makeMsg<MSG_DEGRADATION_PARAMETERS> ("2025-01-01 00:00:12");
+      p10->RSS_udre = *rssUdre;
+      st.parsed_[MESSAGE_TYPE::DEGRADATION_PARAMETERS].push_back(p10);
+   }
+
    st.buildCorrectionIndex();
+}
+
+TEST(SBASCorrectionStore, FastUdreDegradation) {
+   SBASCorrectionStore st;
+   fillDegradationCase(st, 0u);
 
    Satellite sat(10, SatelliteSystem::TYPE::GPS);
 
@@ -95,14 +111,37 @@ TEST(SBASCorrectionStore, FastUdreDegradation) {
    ASSERT_TRUE(s2.has_value());
    EXPECT_NEAR(*s2, 1.0, 1e-9);
 
-   // udreSigmaEff_m2 здесь не проверяется: деградация в сторе расходится с
-   // ИКД СДКМ ред. 2.0, И.4.4 ф. (И.29); проверка вернётся с исправлением формулы.
+   // И.26 при RSS_UDRE = 0, δUDRE = 1: σ²_flt = (σ_UDRE + ε_fc)² = (1,0 + 0,4176)² = 2,00958976 м²
+   auto eff = st.udreSigmaEff_m2(sat, T("2025-01-01 00:00:20"));
+   ASSERT_TRUE(eff.has_value());
+   EXPECT_NEAR(*eff, 2.00958976, 1e-9);
 
    // fastIodf/iodp
    auto iodf = st.fastIodf(sat, T("2025-01-01 00:00:20"));
    auto iodp = st.fastIodp(sat, T("2025-01-01 00:00:20"));
    ASSERT_TRUE(iodf.has_value()); ASSERT_TRUE(iodp.has_value());
    EXPECT_EQ(*iodf, 1); EXPECT_EQ(*iodp, 2);
+}
+
+TEST(SBASCorrectionStore, FastUdreDegradation_RssUdre1) {
+   SBASCorrectionStore st;
+   fillDegradationCase(st, 1u);
+
+   // И.26 при RSS_UDRE = 1, δUDRE = 1: σ²_flt = σ²_UDRE + ε_fc² = 1,0 + 0,4176² = 1,17438976 м²
+   auto eff = st.udreSigmaEff_m2(Satellite(10, SatelliteSystem::TYPE::GPS), T("2025-01-01 00:00:20"));
+   ASSERT_TRUE(eff.has_value());
+   EXPECT_NEAR(*eff, 1.17438976, 1e-9);
+}
+
+TEST(SBASCorrectionStore, FastUdreDegradation_NoMt10IsLinear) {
+   SBASCorrectionStore st;
+   fillDegradationCase(st, std::nullopt);
+
+   // Без действующего MT10 — как при RSS_UDRE = 0 ([ТП], решение 2026-11-21):
+   // σ²_flt = (1,0 + 0,4176)² = 2,00958976 м²
+   auto eff = st.udreSigmaEff_m2(Satellite(10, SatelliteSystem::TYPE::GPS), T("2025-01-01 00:00:20"));
+   ASSERT_TRUE(eff.has_value());
+   EXPECT_NEAR(*eff, 2.00958976, 1e-9);
 }
 
 // ---------- ЭТАП 3: LONG-TERM 24/25 и выбор по IODP и наличию скорости ----------

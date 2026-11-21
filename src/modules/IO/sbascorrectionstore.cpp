@@ -378,6 +378,7 @@ void SBASCorrectionStore::buildTimelines() {
    udre_.clear();
    fast_.clear();
    degr_.clear();
+   rssUdre_.clear();
    ionoBands_.clear();
    ionoObs_.clear();
    longTermBySat_.clear();
@@ -597,10 +598,25 @@ void SBASCorrectionStore::buildTimelines() {
                m->recvTime,
                m->recvTime.addSecs(kDegrTimeoutSeconds),
                s.a,
-               s.updateInterval
+               s.updateInterval,
+               m->tl
             });
          }
       }
+   }
+
+   // --------- DEG (10): RSS_UDRE ---------
+   // Срок действия параметров деградации типа 10 — 360 с (ИКД СДКМ ред. 2.0, табл. Г.2)
+   constexpr int kDegrParamsTimeoutSeconds = 360;
+
+   for (const auto& r : parsed_.value(MESSAGE_TYPE::DEGRADATION_PARAMETERS)) {
+      auto m = std::dynamic_pointer_cast<MSG_DEGRADATION_PARAMETERS> (r);
+
+      if (!m) {
+         continue;
+      }
+
+      rssUdre_.push_back({ m->recvTime, m->recvTime.addSecs(kDegrParamsTimeoutSeconds), m->RSS_udre == 1u });
    }
 
    // --------- LONG-TERM (24, 25) ---------
@@ -930,16 +946,41 @@ std::optional<double> SBASCorrectionStore::udreSigmaEff_m2(const Satellite& sat,
       return std::nullopt;
    }
 
-   double var = *s2;
-   auto   d   = degradation(sat, t);
-   auto   lu  = fastLastUpdate(sat, t);
+   const auto d = degradation(sat, t);
 
-   if (d && lu) {
-      double dt = std::max(0, (int)lu->secsTo(t));
-      var += (d->a * dt) * (d->a * dt);
+   // Без MT7 или без действующей быстрой поправки ε_fc не считается
+   if (!d || !fastLastUpdate(sat, t)) {
+      return *s2;
    }
 
-   return var;
+   // t_u — время сообщения выбранной записи UDREI (ИКД СДКМ ред. 2.0, И.4.4 и примечание к ней);
+   // запись найдена выше: udreSigma_m2 вернул значение
+   const double dt_s = selectedUdreEntry(sat, t)->recvTime.msecsTo(t) / 1000.0;
+
+   // ε_fc = a·(t − t_u + t_lat)²/2 — ИКД СДКМ ред. 2.0, И.4.4 ф. (И.29)
+   const double tau_s  = dt_s + d->tLat_s;
+   const double eps_fc = d->a * tau_s * tau_s / 2.0;
+
+   // RSS_UDRE — из самого свежего действующего сообщения типа 10
+   std::optional<bool> rssUdre;
+
+   for (auto it = rssUdre_.crbegin(); it != rssUdre_.crend(); ++it) {
+      if ((t >= it->start) && (t < it->end)) {
+         rssUdre = it->rssUdre;
+         break;
+      }
+   }
+
+   // ИКД СДКМ ред. 2.0, И.4.3 ф. (И.26) при δUDRE = 1 и ε_rrc = ε_ltc = ε_er = 0 (DEBUG_STATE §2, задача 9):
+   //   RSS_UDRE = 1: σ²_flt = σ²_UDRE + ε_fc²
+   //   RSS_UDRE = 0: σ²_flt = (σ_UDRE + ε_fc)²; так же без действующего MT10 ([ТП], решение 2026-11-21)
+   if (rssUdre.value_or(false)) {
+      return *s2 + eps_fc * eps_fc;
+   }
+
+   const double sigma_udre = std::sqrt(*s2);
+
+   return (sigma_udre + eps_fc) * (sigma_udre + eps_fc);
 }
 
 std::optional<int> SBASCorrectionStore::fastIodf(const Satellite& sat, const QDateTime& t) const {

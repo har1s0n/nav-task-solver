@@ -63,6 +63,13 @@ struct DegrParams {
    QDateTime start, end;
    double    a{ 0.0 };
    int       updateInterval_s{ 0 };
+   int       tLat_s{ 0 }; // t_lat — системное запаздывание, с (ИКД СДКМ, табл. 25)
+};
+
+// Признак RSS_UDRE из сообщения типа 10 (ИКД СДКМ, табл. 27)
+struct RssUdreEntry {
+   QDateTime start, end;
+   bool      rssUdre{ false };
 };
 
 // ---------------- IONO (18 / 26) ----------------
@@ -158,7 +165,8 @@ public:
    std::optional<int>    udreIndex(const Satellite& sat,
                                    const QDateTime& t) const;
 
-   // Эффективная дисперсия UDRE с учетом деградации (тип 7) и задержки обновления FAST
+   // σ²_flt по ИКД СДКМ ред. 2.0, И.4.3 ф. (И.26) с деградацией быстрых поправок ε_fc по И.4.4 ф. (И.29):
+   // типы 7 (a, t_lat) и 10 (RSS_UDRE); δUDRE = 1, ε_rrc = ε_ltc = ε_er = 0
    std::optional<double> udreSigmaEff_m2(const Satellite& sat,
                                          const QDateTime& t) const;
 
@@ -307,6 +315,7 @@ private:
    QMap<Satellite, QVector<UdreEntry> > udre_;
    QMap<Satellite, QVector<FastEntry> > fast_;
    QMap<Satellite, QVector<DegrParams> > degr_;
+   QVector<RssUdreEntry> rssUdre_;
    QMap<int, QVector<IonoBandSnapshot> > ionoBands_;
    QVector<IonoObs> ionoObs_;
    QMap<Satellite, QVector<LongTermCorrectionEntry> > longTermBySat_;
