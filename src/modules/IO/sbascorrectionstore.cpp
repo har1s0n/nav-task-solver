@@ -882,9 +882,10 @@ void SBASCorrectionStore::buildTimelines() {
                itNode.value().second,
                bp.igp,
                bp.sigma_give,
-               // Узел исключается из клетки при «Нет мониторинга» (GIVEI = 15) или «Не использовать»
-               // (задержка 111111111₂) — временное правило до И.3.3.1 (решение 2026-11-23)
-               bp.giveiNotMonitored || bp.delayDoNotUse
+               // Признаки узла — порознь; применяются после выбора клетки в findCellCorners (ИКД СДКМ ред. 2.0,
+               // И.3.2.1, с. 133; И.3.3.1)
+               bp.delayDoNotUse,
+               bp.giveiNotMonitored
             });
          }
       }
@@ -1132,10 +1133,11 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
       return 0;
    }
 
-   // Статус угла клетки: Ok — годный узел (узел маски с действующей записью MT26 без признаков; до среза 8 —
-   // решение 2026-11-23); DoNotUse — признак записи MT26; Expired — последняя запись вне срока; NoGrid — узла
-   // нет в маске MT18; NoObs — узел в маске есть, записей MT26 нет
-   enum class Status { Ok, DoNotUse, Expired, NoGrid, NoObs };
+   // Статус угла клетки: Ok — узел маски с действующей записью MT26 без признаков; DoNotUse — «Не использовать»;
+   // NotMonitored — «Нет мониторинга»; Expired — последняя запись вне срока; NoObs — узел в маске есть, записей
+   // MT26 нет; NoGrid — узла нет в маске MT18. NotMonitored, Expired и NoObs — узел маски без поправки (Expired и
+   // NoObs — как «Нет мониторинга», [ТП], решение 2026-11-23)
+   enum class Status { Ok, DoNotUse, NotMonitored, Expired, NoGrid, NoObs };
 
    struct Corner {
       double  latDeg{ 0.0 };
@@ -1146,11 +1148,12 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
 
    const auto statusName = [](Status s) {
       switch (s) {
-        case Status::Ok:       return "OK";
-        case Status::DoNotUse: return "DNU";
-        case Status::Expired:  return "EXP";
-        case Status::NoObs:    return "NOOBS";
-        default:               return "NOGRID";
+        case Status::Ok:           return "OK";
+        case Status::DoNotUse:     return "DNU";
+        case Status::NotMonitored: return "NM";
+        case Status::Expired:      return "EXP";
+        case Status::NoObs:        return "NOOBS";
+        default:                   return "NOGRID";
       }
    };
 
@@ -1179,19 +1182,21 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
       return x - 180.0;
    };
 
-   // Угол (latDeg, lonDeg): узел может входить в несколько диапазонов — берётся первая годная запись
+   // Угол (latDeg, lonDeg): узел может входить в несколько диапазонов — берётся первая годная запись; если годной
+   // нет, «Не использовать» старше «Нет мониторинга» ([ТП], план среза 8 от 2026-11-23)
    const auto lookupCorner = [&](double latDeg, double lonDeg) {
       Corner corner;
 
       corner.latDeg = latDeg;
       corner.lonDeg = wrapDeg(lonDeg);
 
-      const double latRad   = qDegreesToRadians(latDeg);
-      const double lonRad   = qDegreesToRadians(lonDeg);
-      bool         inGrid   = false;
-      bool         inObs    = false;
-      bool         expired  = false;
-      bool         doNotUse = false;
+      const double latRad       = qDegreesToRadians(latDeg);
+      const double lonRad       = qDegreesToRadians(lonDeg);
+      bool         inGrid       = false;
+      bool         inObs        = false;
+      bool         expired      = false;
+      bool         doNotUse     = false;
+      bool         notMonitored = false;
 
       for (const auto& node : grid) {
          if ((std::fabs(node.lat_rad - latRad) >= 1e-9) || (angDiffRad(node.lon_rad, lonRad) >= 1e-9)) {
@@ -1221,6 +1226,8 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
             expired = true;
          } else if (prev->doNotUse) {
             doNotUse = true;
+         } else if (prev->notMonitored) {
+            notMonitored = true;
          } else {
             corner.status      = Status::Ok;
             corner.obs         = *prev;
@@ -1232,6 +1239,8 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
 
       if (doNotUse) {
          corner.status = Status::DoNotUse;
+      } else if (notMonitored) {
+         corner.status = Status::NotMonitored;
       } else if (expired) {
          corner.status = Status::Expired;
       } else if (inGrid && !inObs) {
@@ -1305,8 +1314,8 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
       };
    };
 
-   // Треугольник из трёх годных углов содержит IPP вместе с границей: прямой угол — против недостающего угла
-   // (ИКД СДКМ ред. 2.0, И.3.3.1, рис. И.4); u, v — доли клетки по долготе и широте
+   // Треугольник из трёх углов клетки без угла missing содержит IPP вместе с границей: прямой угол — против
+   // недостающего угла (ИКД СДКМ ред. 2.0, И.3.3.1, рис. И.4); u, v — доли клетки по долготе и широте
    const auto ippInTriangle = [&](const Cell& c, int missing) {
       const double u = (lonDeg - c.lon0) / c.dLon;
       const double v = (latDeg - c.lat0) / c.dLat;
@@ -1319,18 +1328,21 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
       }
    };
 
-   const auto okCount = [](const QVector<Corner>& corners) {
+   // Число углов клетки в маске MT18: выбор клетки основан только на IGP Mask (ИКД СДКМ ред. 2.0, И.3.2.1, с. 133)
+   const auto maskCount = [](const QVector<Corner>& corners) {
       return std::count_if(corners.cbegin(), corners.cend(), [](const Corner& k) {
-         return k.status == Status::Ok;
+         return k.status != Status::NoGrid;
       });
    };
 
    QString         cellTag = QStringLiteral("none");
-   QVector<Corner> shown; // углы для диагностики: выбранной клетки или первой клетки шага 1
+   QVector<Corner> shown;      // углы для диагностики: выбранной клетки или первой клетки шага 1
+   QVector<Corner> selCorners; // углы выбранной клетки; у треугольника недостающий угол — NoGrid
+   Cell            selCell{};
 
-   // Выбор точек сетки — ИКД СДКМ ред. 2.0, И.3.2.1: |φ| < 60° — клетка 5×5°, треугольник 5×5°; 60° ≤ |φ| ≤ 75° —
-   // клетка и треугольник 5° по широте × 10° по долготе; затем клетка и треугольник 10×10°; иначе поправки нет.
-   // |φ| > 75° — поправки нет до отдельного среза ([ТП], решение 2026-11-23)
+   // Выбор точек сетки по IGP Mask — ИКД СДКМ ред. 2.0, И.3.2.1: |φ| < 60° — клетка 5×5°, треугольник 5×5°;
+   // 60° ≤ |φ| ≤ 75° — клетка и треугольник 5° по широте × 10° по долготе; затем клетка и треугольник 10×10°; иначе
+   // поправки нет. |φ| > 75° — поправки нет до отдельного среза ([ТП], решение 2026-11-23)
    if (absLat <= 75.0 + eps) {
       const bool lowLat = absLat < 60.0;
 
@@ -1358,49 +1370,68 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
             shown = cellCorners.first();
          }
 
-         // Шаг 1 (3): четыре годных угла клетки
-         for (const auto& corners : cellCorners) {
-            if (okCount(corners) == 4) {
-               for (const auto& k : corners) {
-                  outCorners.push_back(k.obs);
-               }
-               cellTag = QLatin1String(step.cellName);
-               shown   = corners;
+         // Шаг 1 (3): все четыре угла клетки в маске
+         for (int i = 0; i < cells.size(); ++i) {
+            if (maskCount(cellCorners[i]) == 4) {
+               selCell    = cells[i];
+               selCorners = cellCorners[i];
+               cellTag    = QLatin1String(step.cellName);
                break;
             }
          }
 
-         if (!outCorners.isEmpty()) {
+         if (!selCorners.isEmpty()) {
             break;
          }
 
-         // Шаг 2 (4): три годных угла клетки, IPP внутри их треугольника
+         // Шаг 2 (4): три угла клетки в маске, IPP внутри их треугольника
          for (int i = 0; i < cells.size(); ++i) {
             const auto& corners = cellCorners[i];
 
-            if (okCount(corners) != 3) {
+            if (maskCount(corners) != 3) {
                continue;
             }
             const auto missing = std::find_if(corners.cbegin(), corners.cend(), [](const Corner& k) {
-               return k.status != Status::Ok;
+               return k.status == Status::NoGrid;
             });
 
             if (!ippInTriangle(cells[i], static_cast<int> (missing - corners.cbegin()))) {
                continue;
             }
-
-            for (const auto& k : corners) {
-               if (k.status == Status::Ok) {
-                  outCorners.push_back(k.obs);
-               }
-            }
-            cellTag = QLatin1String(step.triangleName);
-            shown   = corners;
+            selCell    = cells[i];
+            selCorners = corners;
+            cellTag    = QLatin1String(step.triangleName);
             break;
          }
 
-         if (!outCorners.isEmpty()) {
+         if (!selCorners.isEmpty()) {
             break;
+         }
+      }
+   }
+
+   // Признаки выбранных узлов — ИКД СДКМ ред. 2.0, И.3.2.1 (с. 133), И.3.3.1: «Не использовать» у любого — поправки
+   // нет; у одного из четырёх нет поправки — 3-точечная интерполяция (И.18), если IPP внутри треугольника трёх
+   // остальных. Иначе поправки нет, к следующему шагу выбор не переходит ([ТП], вывод из И.3.2.1, с. 133)
+   if (!selCorners.isEmpty()) {
+      shown = selCorners;
+
+      const auto noCorrection = [](const Corner& k) {
+         return (k.status != Status::Ok) && (k.status != Status::NoGrid);
+      };
+      const bool anyDoNotUse = std::any_of(selCorners.cbegin(), selCorners.cend(), [](const Corner& k) {
+         return k.status == Status::DoNotUse;
+      });
+      const auto nNoCorr     = std::count_if(selCorners.cbegin(), selCorners.cend(), noCorrection);
+      const auto firstNoCorr = std::find_if(selCorners.cbegin(), selCorners.cend(), noCorrection);
+      const bool threeOfFour = (nNoCorr == 1) && (maskCount(selCorners) == 4) &&
+                               ippInTriangle(selCell, static_cast<int> (firstNoCorr - selCorners.cbegin()));
+
+      if (!anyDoNotUse && ((nNoCorr == 0) || threeOfFour)) {
+         for (const auto& k : selCorners) {
+            if (k.status == Status::Ok) {
+               outCorners.push_back(k.obs);
+            }
          }
       }
    }

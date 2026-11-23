@@ -91,7 +91,8 @@ struct IonoObs {
    double    lon_rad{ 0.0 };
    double    vdelay_m{ 0.0 };
    double    sigma_v_m2{ qQNaN() };
-   bool      doNotUse{ false };
+   bool      doNotUse{ false };     // «Не использовать»: задержка 111111111₂ (ИКД СДКМ ред. 2.0, И.3.2.1)
+   bool      notMonitored{ false }; // «Нет мониторинга»: GIVEI = 15 (там же)
 };
 
 // ---------------- LONG-TERM (тип 25 и long-term часть типа 24) ----------------
