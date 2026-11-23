@@ -1117,13 +1117,13 @@ double navsolver::ErrorCalculator::correctSp3ClockL3toL1(pipeline::Context& ctx,
 
 double navsolver::ErrorCalculator::computeBroadcastClockL1_GLO(const rinex::R_TIME& tr,
                                                                const QDateTime&     epoch) {
-   const double tref = (tr.week_time >= 0.0) ? tr.week_time : tr.tk;
-   const double tow  = secondsOfWeekUtc(epoch);
-   const double dt   = wrapWeek(tow - tref);
+   // t − t_b, с: по меткам эпох, как у орбиты (evaluateGlonassBroadcastCoordAtEpoch); координаты SP3 ГЛОНАСС
+   // приведены к UTC(SU) сдвигом на +18 с (datamanager.cpp:205-206)
+   const double dt_s = static_cast<double> (tr.epoch.msecsTo(epoch)) / 1000.0;
 
-   return tr.svClockBias +
-          tr.svClockDrift * dt +
-          0.5 * tr.svClockDriftRate * dt * dt;
+   // Δt_SV = −τn(t_b) + γn(t_b)·(t − t_b) — ИКД СДКМ ред. 2.0, И.2.3, ф. (И.4) без δΔt_SV;
+   // в RINEX-nav ГЛОНАСС −τn — svClockBias, +γn — svRelativeFreqBias ([ТП], решение 2026-11-23)
+   return tr.svClockBias + tr.svRelativeFreqBias * dt_s;
 }
 
 double navsolver::ErrorCalculator::computeBroadcastClockL1_GPS(const rinex::NAV_RECORD& navRec,

@@ -35,6 +35,13 @@ nav_add_gtest(test_navigationtasksolver_basic
         ErrorCalculator IO NavigationTaskSolver
 )
 
+nav_add_gtest(test_errorcalculator_gloclock
+    SRCS
+        test_errorcalculator_gloclock.cpp
+    LIBS
+        ErrorCalculator IO
+)
+
 # Базовый путь к данным тестов (в исходниках)
 set(NAV_TEST_DATA_DIR ${CMAKE_SOURCE_DIR}/tests/data)
 
