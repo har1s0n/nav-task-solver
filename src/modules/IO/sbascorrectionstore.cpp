@@ -858,23 +858,34 @@ void SBASCorrectionStore::buildTimelines() {
             continue;
          }
 
+         // Точка MT26 — порядковый номер k «1» в IGP Mask снимка MT18 с тем же IODI, считая с 1
+         // (ИКД СДКМ ред. 2.0, 7.9.1, Б.2.1.1); разряд узла — k-й по возрастанию ключ nodesRad.
+         // Ячейки сверх числа узлов маски ни к одному узлу не относятся.
+         auto maskBits = snap->nodesRad.keys();
+         std::sort(maskBits.begin(), maskBits.end());
+
          for (const auto& bp : m->points) {
-            if (auto itNode = snap->nodesRad.find(bp.idPoint); (itNode != snap->nodesRad.end())) {
-               ionoObs_.push_back({
-                  m->recvTime,
-                  m->recvTime.addSecs(kIonoHoldSeconds),
-                  static_cast<int> (m->numberBand),
-                  static_cast<int> (m->iod),
-                  static_cast<int> (bp.idPoint),
-                  itNode.value().first,
-                  itNode.value().second,
-                  bp.igp,
-                  bp.sigma_give,
-                  // Узел исключается из клетки при «Нет мониторинга» (GIVEI = 15) или «Не использовать»
-                  // (задержка 111111111₂) — временное правило до И.3.3.1 (решение 2026-11-23)
-                  bp.giveiNotMonitored || bp.delayDoNotUse
-               });
+            if ((bp.idPoint == 0u) || (bp.idPoint > static_cast<uint> (maskBits.size()))) {
+               continue;
             }
+
+            const int  bit    = maskBits[static_cast<qsizetype> (bp.idPoint) - 1];
+            const auto itNode = snap->nodesRad.constFind(bit);
+
+            ionoObs_.push_back({
+               m->recvTime,
+               m->recvTime.addSecs(kIonoHoldSeconds),
+               static_cast<int> (m->numberBand),
+               static_cast<int> (m->iod),
+               bit,
+               itNode.value().first,
+               itNode.value().second,
+               bp.igp,
+               bp.sigma_give,
+               // Узел исключается из клетки при «Нет мониторинга» (GIVEI = 15) или «Не использовать»
+               // (задержка 111111111₂) — временное правило до И.3.3.1 (решение 2026-11-23)
+               bp.giveiNotMonitored || bp.delayDoNotUse
+            });
          }
       }
    }
