@@ -14,6 +14,14 @@ nav_add_gtest(test_sbascorrectionstore_edge
   FOLDER "tests/io"
 )
 
+nav_add_gtest(test_dcbparser
+  SRCS
+    test_dcbparser.cpp
+  LIBS
+    IO
+  FOLDER "tests/io"
+)
+
 # Базовый путь к данным тестов (в исходниках)
 set(NAV_TEST_DATA_DIR ${CMAKE_SOURCE_DIR}/tests/data)
 

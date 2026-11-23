@@ -37,7 +37,9 @@ std::unordered_map<Satellite, double> io::DCBParser::parseGlonassL3L1Bias(const 
       QString svNumStr = line.mid(12, 2);            // номер НКА: "01", "10" и т.д.
       QString obs1     = line.mid(25, 3).trimmed();  // "C2P"
       QString obs2     = line.mid(30, 3).trimmed();  // "C1C"
-      QString valueStr = line.mid(85, 12).trimmed(); // Значение смещения в наносекундах
+      // Поле __ESTIMATED_VALUE____ — столбцы 70–90 (счёт с 0) по строке заголовка «*BIAS SVN_ …» файла .BSX
+      // (Bias-SINEX, спецификации в docs/ нет — [ТП]); число выровнено вправо, знак — перед числом
+      QString valueStr = line.mid(70, 21).trimmed(); // Значение смещения в наносекундах
 
       if ((sys != "R") || (obs1 != "C1C") || (obs2 != "C2P")) {
          continue;
