@@ -23,6 +23,40 @@ static std::shared_ptr<TMsg> makeMsg(const char* t) {
    return m;
 }
 
+// Узел ионосферной сетки для тестов выбора клетки: координаты (°), задержка (м), σ²_GIVE (м²)
+struct IonoNode {
+   int    lat;
+   int    lon;
+   double delay_m;
+   double var_m2;
+};
+
+// Один снимок MT18 (узлы с номерами 1..N подряд, IODI = 1) и одно MT26 с точками 1..N — порядковые номера «1»
+// маски совпадают с номерами узлов (ИКД СДКМ, 7.9.1); затем построение индексов стора
+static void loadIonoGrid(SBASCorrectionStore& st, int band, const QVector<IonoNode>& nodes) {
+   auto igp18 = makeMsg<MSG_IONOSPHERIC_GRID_POINT_MASK> ("2025-01-01 00:00:00");
+   auto igp26 = makeMsg<MSG_IONOSPHERIC_DELAY_CORRECTIONS> ("2025-01-01 00:00:30");
+
+   igp18->idBand     = band; igp18->iod = 1;
+   igp26->numberBand = band; igp26->idBand = 0; igp26->iod = 1;
+
+   int k = 1;
+
+   for (const auto& node : nodes) {
+      MSG_IONOSPHERIC_GRID_POINT_MASK::NODE_GRID n;
+      n.idPoint = k; n.lat = node.lat; n.lon = node.lon;
+      igp18->coordinatesRange.push_back(n);
+
+      MSG_IONOSPHERIC_DELAY_CORRECTIONS::BlockPoint b;
+      b.idPoint = k; b.igp = node.delay_m; b.sigma_give = node.var_m2;
+      igp26->points.push_back(b);
+      ++k;
+   }
+   st.parsed_[MESSAGE_TYPE::IONOSPHERIC_GRID_POINT_MASK].push_back(igp18);
+   st.parsed_[MESSAGE_TYPE::IONOSPHERIC_DELAY_CORRECTIONS].push_back(igp26);
+   st.buildCorrectionIndex();
+}
+
 // ---------- PRN: правая граница исключается ----------
 TEST(SBASCorrectionStore_Edge, PRNMaskBoundaryExclusiveRight) {
    SBASCorrectionStore st;
@@ -217,16 +251,16 @@ TEST(SBASCorrectionStore_Edge, Iono_IODI_Mismatch_Fails) {
 TEST(SBASCorrectionStore_Edge, Iono_OnNode_ReturnsNodeValue) {
    SBASCorrectionStore st;
 
-   // 18: квадрат из 4-х узлов (IODI=1)
+   // 18: клетка 5×5° из 4-х узлов (IODI=1; ИКД СДКМ, И.3.2.1)
    auto igp18 = makeMsg<MSG_IONOSPHERIC_GRID_POINT_MASK> ("2025-01-01 00:00:00");
 
    igp18->idBand = 0; igp18->iod = 1;
    {
       MSG_IONOSPHERIC_GRID_POINT_MASK::NODE_GRID n;
       n.idPoint = 1; n.lat = 10; n.lon = 20; igp18->coordinatesRange.push_back(n);
-      n.idPoint = 2; n.lat = 10; n.lon = 21; igp18->coordinatesRange.push_back(n);
-      n.idPoint = 3; n.lat = 11; n.lon = 20; igp18->coordinatesRange.push_back(n);
-      n.idPoint = 4; n.lat = 11; n.lon = 21; igp18->coordinatesRange.push_back(n);
+      n.idPoint = 2; n.lat = 10; n.lon = 25; igp18->coordinatesRange.push_back(n);
+      n.idPoint = 3; n.lat = 15; n.lon = 20; igp18->coordinatesRange.push_back(n);
+      n.idPoint = 4; n.lat = 15; n.lon = 25; igp18->coordinatesRange.push_back(n);
    }
    st.parsed_[MESSAGE_TYPE::IONOSPHERIC_GRID_POINT_MASK].push_back(igp18);
 
@@ -256,15 +290,15 @@ TEST(SBASCorrectionStore_Edge, Iono_OnNode_ReturnsNodeValue) {
 TEST(SBASCorrectionStore_Edge, Iono_MissingNode_ThreePointInterp) {
    SBASCorrectionStore st;
 
-   // 18: три узла (нет 4-го)
+   // 18: три узла клетки 5×5° (нет 4-го — 15N 25E)
    auto igp18 = makeMsg<MSG_IONOSPHERIC_GRID_POINT_MASK> ("2025-01-01 00:00:00");
 
    igp18->idBand = 0; igp18->iod = 1;
    {
       MSG_IONOSPHERIC_GRID_POINT_MASK::NODE_GRID n;
       n.idPoint = 1; n.lat = 10; n.lon = 20; igp18->coordinatesRange.push_back(n);
-      n.idPoint = 2; n.lat = 10; n.lon = 21; igp18->coordinatesRange.push_back(n);
-      n.idPoint = 3; n.lat = 11; n.lon = 20; igp18->coordinatesRange.push_back(n);
+      n.idPoint = 2; n.lat = 10; n.lon = 25; igp18->coordinatesRange.push_back(n);
+      n.idPoint = 3; n.lat = 15; n.lon = 20; igp18->coordinatesRange.push_back(n);
       // n.idPoint=4 отсутствует
    }
    st.parsed_[MESSAGE_TYPE::IONOSPHERIC_GRID_POINT_MASK].push_back(igp18);
@@ -284,7 +318,7 @@ TEST(SBASCorrectionStore_Edge, Iono_MissingNode_ThreePointInterp) {
    st.buildCorrectionIndex();
 
    double vd = 0.0, var = 0.0;
-   bool   ok = st.ionoVerticalAt(qDegreesToRadians(10.5), qDegreesToRadians(20.5),
+   bool   ok = st.ionoVerticalAt(qDegreesToRadians(12.5), qDegreesToRadians(22.5),
                                  T("2025-01-01 00:01:00"), vd, var);
    ASSERT_TRUE(ok);
    // (И.18): W1 = ypp = 0.5, W2 = 1 − xpp − ypp = 0, W3 = xpp = 0.5 → τ = 0.5·6 + 0·2 + 0.5·4 = 5 м
@@ -376,6 +410,77 @@ TEST(SBASCorrectionStore_Edge, Iono_Mt26OrdinalMapsToMaskBit) {
    // W(45N 60E) = 0,16, W(45N 65E) = 0,04; σ²_UIVE (И.36) = 0,64·0,1 + 0,16·0,3 + 0,16·0,2 + 0,04·1,0 =
    // 0,184 м² (вручную)
    EXPECT_NEAR(var, 0.184, 1e-12);
+}
+
+// ---------- IONO: IPP на 60–75° — клетка 5° по широте × 10° по долготе, а не трапеция (ИКД СДКМ, И.3.2.1) ----------
+TEST(SBASCorrectionStore_Edge, Iono_Cell5x10_AboveLat60) {
+   SBASCorrectionStore st;
+
+   // Ряд 60N — через 5° (40, 45, 50E), ряд 65N — через 10° (40, 50E); у лишнего узла 60N 45E задержка 100 м
+   loadIonoGrid(st, 9, { { 60, 40, 1.0, 0.1 }, { 60, 45, 100.0, 9.0 }, { 60, 50, 2.0, 0.2 },
+                         { 65, 40, 3.0, 0.3 }, { 65, 50, 4.0, 0.4 } });
+
+   double     vd = 0.0, var = 0.0;
+   const bool ok = st.ionoVerticalAt(qDegreesToRadians(63.0), qDegreesToRadians(47.0),
+                                     T("2025-01-01 00:01:00"), vd, var);
+   ASSERT_TRUE(ok);
+   // Клетка 60–65N × 40–50E: xpp = 0,7, ypp = 0,6 (И.16); W1(65N 50E) = 0,42, W2(65N 40E) = 0,18,
+   // W3(60N 40E) = 0,12, W4(60N 50E) = 0,28 (И.15); τ = 2,90 м, σ²_UIVE (И.36) = 0,29 м² (вручную, Decimal)
+   EXPECT_NEAR(vd,  2.90, 1e-12);
+   EXPECT_NEAR(var, 0.29, 1e-12);
+}
+
+// ---------- IONO: три узла клетки, но IPP вне их треугольника — поправки нет (ИКД СДКМ, И.3.2.1, шаги 2, 5) ----------
+TEST(SBASCorrectionStore_Edge, Iono_TriangleWithoutIpp_NoCorrection) {
+   SBASCorrectionStore st;
+
+   // Клетка 10–15N × 20–25E без узла 15N 25E; IPP (14N, 24E): xpp + ypp = 0,8 + 0,8 > 1 — вне треугольника
+   loadIonoGrid(st, 0, { { 10, 20, 2.0, 0.25 }, { 10, 25, 4.0, 0.25 }, { 15, 20, 6.0, 0.25 } });
+
+   double vd = 0.0, var = 0.0;
+   EXPECT_FALSE(st.ionoVerticalAt(qDegreesToRadians(14.0), qDegreesToRadians(24.0),
+                                  T("2025-01-01 00:01:00"), vd, var));
+}
+
+// ---------- IONO: клетки 5×5° нет — клетка 10×10° с ближайшим к IPP центром (И.3.2.1, шаг 3; [ТП] 2026-11-23) ----------
+TEST(SBASCorrectionStore_Edge, Iono_Cell10x10_NearestCenter) {
+   SBASCorrectionStore st;
+
+   // Полные клетки A 5–15N × 15–25E (центр 10N 20E) и B 10–20N × 20–30E (центр 15N 25E); у клетки 5×5°
+   // 10–15N × 20–25E вокруг IPP (12N, 22E) только два узла
+   loadIonoGrid(st, 0, { { 5, 15, 1.0, 0.1 }, { 5, 25, 2.0, 0.2 }, { 15, 15, 3.0, 0.3 }, { 15, 25, 4.0, 0.4 },
+                         { 10, 20, 10.0, 5.0 }, { 10, 30, 20.0, 5.0 }, { 20, 20, 30.0, 5.0 }, { 20, 30, 40.0, 5.0 } });
+
+   double     vd = 0.0, var = 0.0;
+   const bool ok = st.ionoVerticalAt(qDegreesToRadians(12.0), qDegreesToRadians(22.0),
+                                     T("2025-01-01 00:01:00"), vd, var);
+   ASSERT_TRUE(ok);
+   // Центр A ближе (2,83° против 4,24°); xpp = ypp = 0,7 → W1 = 0,49, W2 = W4 = 0,21, W3 = 0,09 (И.15, И.16);
+   // τ = 3,10 м, σ²_UIVE = 0,31 м² (вручную, Decimal)
+   EXPECT_NEAR(vd,  3.10, 1e-12);
+   EXPECT_NEAR(var, 0.31, 1e-12);
+}
+
+// ---------- IONO: IPP восточнее маски — поправки нет, без экстраполяции (ИКД СДКМ, И.3.2.1, шаг 5) ----------
+TEST(SBASCorrectionStore_Edge, Iono_IppBeyondMask_NoCorrection) {
+   SBASCorrectionStore st;
+
+   loadIonoGrid(st, 0, { { 10, 20, 2.0, 0.25 }, { 10, 25, 4.0, 0.25 }, { 15, 20, 6.0, 0.25 }, { 15, 25, 8.0, 0.25 } });
+
+   double vd = 0.0, var = 0.0;
+   EXPECT_FALSE(st.ionoVerticalAt(qDegreesToRadians(12.0), qDegreesToRadians(27.0),
+                                  T("2025-01-01 00:01:00"), vd, var));
+}
+
+// ---------- IONO: IPP севернее 75° — поправки нет до отдельного среза ([ТП], решение 2026-11-23) ----------
+TEST(SBASCorrectionStore_Edge, Iono_IppAbove75_NoCorrection) {
+   SBASCorrectionStore st;
+
+   loadIonoGrid(st, 9, { { 75, 0, 2.0, 0.25 }, { 75, 10, 4.0, 0.25 }, { 80, 0, 6.0, 0.25 }, { 80, 10, 8.0, 0.25 } });
+
+   double vd = 0.0, var = 0.0;
+   EXPECT_FALSE(st.ionoVerticalAt(qDegreesToRadians(76.0), qDegreesToRadians(5.0),
+                                  T("2025-01-01 00:01:00"), vd, var));
 }
 
 // ---------- LongTerm: выбор по смене FAST IODP ----------

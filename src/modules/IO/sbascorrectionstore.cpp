@@ -1132,220 +1132,299 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
       return 0;
    }
 
-   QSet<double> lats;
+   // Статус угла клетки: Ok — годный узел (узел маски с действующей записью MT26 без признаков; до среза 8 —
+   // решение 2026-11-23); DoNotUse — признак записи MT26; Expired — последняя запись вне срока; NoGrid — узла
+   // нет в маске MT18; NoObs — узел в маске есть, записей MT26 нет
+   enum class Status { Ok, DoNotUse, Expired, NoGrid, NoObs };
 
-   for (const auto& node : grid) {
-      lats.insert(node.lat_rad);
-   }
-
-   QList<double> slats = lats.values();
-   std::sort(slats.begin(), slats.end());
-
-   double lat_floor, lat_ceil;
-   int    idx = std::upper_bound(slats.begin(), slats.end(), ippLat) - slats.begin();
-   int    iu  = qBound(0, idx, (int)slats.size() - 1);
-   int    il  = qMax(0, iu - 1);
-
-   if (il == iu) {
-      if (iu < slats.size() - 1) {
-         iu++;
-      } else if (il > 0) {
-         il--;
-      }
-   }
-
-   lat_floor = slats[il];
-   lat_ceil  = slats[iu];
-
-   auto getLonBoundsForLat = [&](double targetLat, double& lo_floor, double& lo_ceil) -> bool {
-                                QList<double> lons;
-
-                                for (const auto& node : grid) {
-                                   if (std::fabs(node.lat_rad - targetLat) < 1e-9) {
-                                      lons.push_back(node.lon_rad);
-                                   }
-                                }
-
-                                if (lons.isEmpty()) {
-                                   return false;
-                                }
-
-                                std::sort(lons.begin(), lons.end());
-                                lons.erase(
-                                   std::unique(lons.begin(), lons.end(), [](double a, double b) {
-         return std::fabs(a - b) < 1e-9;
-      }),
-                                   lons.end()
-                                   );
-
-                                if (lons.size() == 1) {
-                                   lo_floor = lons[0];
-                                   lo_ceil  = lons[0];
-                                   return true;
-                                }
-
-                                double best_floor     = lons.last();
-                                double best_ceil      = lons.first();
-                                double min_floor_diff = 1e9;
-                                double min_ceil_diff  = 1e9;
-
-                                for (double lon : lons) {
-                                   double diff = normLonRad(ippLon - lon);
-
-                                   if ((diff >= 0) && (diff < min_floor_diff)) {
-                                      min_floor_diff = diff;
-                                      best_floor     = lon;
-                                   }
-
-                                   if ((diff <= 0) && (std::fabs(diff) < min_ceil_diff)) {
-                                      min_ceil_diff = std::fabs(diff);
-                                      best_ceil     = lon;
-                                   }
-                                }
-
-                                // Если IPP ровно на линии сетки — формируем коробку из 4 узлов
-                                if (std::fabs(best_floor - best_ceil) < 1e-9) {
-                                   for (int i = 0; i < lons.size(); ++i) {
-                                      if (std::fabs(lons[i] - best_floor) < 1e-9) {
-                                         best_ceil = (i < lons.size() - 1) ? lons[i + 1] : lons.first();
-                                         break;
-                                      }
-                                   }
-                                }
-
-                                lo_floor = best_floor;
-                                lo_ceil  = best_ceil;
-                                return true;
-                             };
-
-   double lo1, lo2, lo3, lo4;
-
-   if (!getLonBoundsForLat(lat_floor, lo1, lo2)) {
-      return 0;
-   }
-
-   if (!getLonBoundsForLat(lat_ceil, lo3, lo4)) {
-      return 0;
-   }
-
-   QVector<QPair<double, double> > candidates = {
-      { lat_floor, lo1                                                                                                    },
-      { lat_floor, lo2                                                                                                    },
-      { lat_ceil,  lo3                                                                                                    },
-      { lat_ceil,  lo4                                                                                                    }
+   struct Corner {
+      double  latDeg{ 0.0 };
+      double  lonDeg{ 0.0 };
+      Status  status{ Status::NoGrid };
+      IonoObs obs;
    };
 
-   // Диагностика [STORE][IONO_CELL]: координаты и статус каждого угла-кандидата
-   QStringList cornerDiag;
+   const auto statusName = [](Status s) {
+      switch (s) {
+        case Status::Ok:       return "OK";
+        case Status::DoNotUse: return "DNU";
+        case Status::Expired:  return "EXP";
+        case Status::NoObs:    return "NOOBS";
+        default:               return "NOGRID";
+      }
+   };
 
-   for (const auto& cand : candidates) {
-      const auto nBefore = outCorners.size();
+   const auto obsLess = [](const IonoObs& a, const IonoObs& b) {
+      if (a.band != b.band) {
+         return a.band < b.band;
+      }
 
-      bool foundInGrid = false;
-      bool foundInObs  = false;
-      bool isExpired   = false;
-      bool isDoNotUse  = false;
+      if (a.iodi != b.iodi) {
+         return a.iodi < b.iodi;
+      }
+
+      if (a.idPoint != b.idPoint) {
+         return a.idPoint < b.idPoint;
+      }
+      return a.start < b.start;
+   };
+
+   // Долгота угла — в [−180°, 180°), как у узлов маски (wrapLon)
+   const auto wrapDeg = [](double lon) {
+      double x = std::fmod(lon + 180.0, 360.0);
+
+      if (x < 0.0) {
+         x += 360.0;
+      }
+      return x - 180.0;
+   };
+
+   // Угол (latDeg, lonDeg): узел может входить в несколько диапазонов — берётся первая годная запись
+   const auto lookupCorner = [&](double latDeg, double lonDeg) {
+      Corner corner;
+
+      corner.latDeg = latDeg;
+      corner.lonDeg = wrapDeg(lonDeg);
+
+      const double latRad   = qDegreesToRadians(latDeg);
+      const double lonRad   = qDegreesToRadians(lonDeg);
+      bool         inGrid   = false;
+      bool         inObs    = false;
+      bool         expired  = false;
+      bool         doNotUse = false;
 
       for (const auto& node : grid) {
-         if ((std::fabs(node.lat_rad - cand.first) < 1e-9) &&
-             (std::fabs(node.lon_rad - cand.second) < 1e-9)) {
-            foundInGrid = true;
+         if ((std::fabs(node.lat_rad - latRad) >= 1e-9) || (angDiffRad(node.lon_rad, lonRad) >= 1e-9)) {
+            continue;
+         }
+         inGrid = true;
 
-            IonoObs dummy;
-            dummy.band    = node.band;
-            dummy.iodi    = node.iodi;
-            dummy.idPoint = node.idPoint;
-            dummy.start   = t;
+         IonoObs key;
+         key.band    = node.band;
+         key.iodi    = node.iodi;
+         key.idPoint = node.idPoint;
+         key.start   = t;
 
-            auto it = std::upper_bound(
-               ionoObs_.begin(),
-               ionoObs_.end(),
-               dummy,
-               [](const IonoObs& a, const IonoObs& b) {
-               if (a.band != b.band) {
-                  return a.band < b.band;
-               }
+         const auto it = std::upper_bound(ionoObs_.cbegin(), ionoObs_.cend(), key, obsLess);
 
-               if (a.iodi != b.iodi) {
-                  return a.iodi < b.iodi;
-               }
+         if (it == ionoObs_.cbegin()) {
+            continue;
+         }
+         const auto prev = it - 1;
 
-               if (a.idPoint != b.idPoint) {
-                  return a.idPoint < b.idPoint;
-               }
-               return a.start < b.start;
-            }
-               );
+         if ((prev->band != node.band) || (prev->iodi != node.iodi) || (prev->idPoint != node.idPoint)) {
+            continue;
+         }
+         inObs = true;
 
-            if (it != ionoObs_.begin()) {
-               auto prevIt = it - 1;
+         if (!((t >= prev->start) && (t < prev->end))) {
+            expired = true;
+         } else if (prev->doNotUse) {
+            doNotUse = true;
+         } else {
+            corner.status      = Status::Ok;
+            corner.obs         = *prev;
+            corner.obs.lat_rad = node.lat_rad;
+            corner.obs.lon_rad = node.lon_rad;
+            return corner;
+         }
+      }
 
-               if ((prevIt->band == node.band) &&
-                   (prevIt->iodi == node.iodi) &&
-                   (prevIt->idPoint == node.idPoint)) {
-                  foundInObs = true;
+      if (doNotUse) {
+         corner.status = Status::DoNotUse;
+      } else if (expired) {
+         corner.status = Status::Expired;
+      } else if (inGrid && !inObs) {
+         corner.status = Status::NoObs;
+      }
+      return corner;
+   };
 
-                  if ((t >= prevIt->start) && (t < prevIt->end)) {
-                     if (prevIt->doNotUse) {
-                        isDoNotUse = true;
-                     } else {
-                        bool alreadyAdded = false;
+   const double     latDeg = qRadiansToDegrees(ippLat);
+   const double     lonDeg = qRadiansToDegrees(normLonRad(ippLon));
+   const double     absLat = std::fabs(latDeg);
+   constexpr double eps    = 1e-9;
 
-                        for (const auto& added : outCorners) {
-                           if ((std::fabs(added.lat_rad - cand.first) < 1e-9) &&
-                               (std::fabs(added.lon_rad - cand.second) < 1e-9)) {
-                              alreadyAdded = true;
-                              break;
-                           }
-                        }
+   // Клетка dLat × dLon с юго-западным углом (lat0, lon0)
+   struct Cell {
+      double lat0;
+      double lon0;
+      double dLat;
+      double dLon;
+   };
 
-                        if (!alreadyAdded) {
-                           IonoObs kept = *prevIt;
-                           kept.lat_rad = cand.first;
-                           kept.lon_rad = cand.second;
-                           outCorners.push_back(kept);
-                        }
+   // Клетки dLat × dLon с углами на кратных 5° (узлы IGP — ИКД СДКМ ред. 2.0, 7.8, табл. 22), содержащие IPP
+   // вместе с границей, — по удалённости центра от IPP в градусах; при равенстве — меньшие широта и долгота
+   // юго-западного угла ([ТП], решение 2026-11-23)
+   const auto cellsAround = [&](double dLat, double dLon) {
+      QVector<Cell> cells;
+      const double  lat5 = 5.0 * std::floor((latDeg + eps) / 5.0);
+      const double  lon5 = 5.0 * std::floor((lonDeg + eps) / 5.0);
 
-                        break;
-                     }
-                  } else {
-                     isExpired = true;
-                  }
-               }
+      for (double lat0 = lat5; lat0 >= lat5 - dLat - eps; lat0 -= 5.0) {
+         if (latDeg > lat0 + dLat + eps) {
+            continue;
+         }
+
+         for (double lon0 = lon5; lon0 >= lon5 - dLon - eps; lon0 -= 5.0) {
+            if (lonDeg <= lon0 + dLon + eps) {
+               cells.push_back({ lat0, lon0, dLat, dLon });
             }
          }
       }
 
-      // Статус угла: OK — принят; DUP — совпал с уже принятым; DNU — флаг doNotUse записи MT26;
-      // EXP — последняя запись MT26 вне срока; NOGRID — узла нет в маске MT18;
-      // NOOBS — узел в маске есть, записей MT26 нет; «?» — сочетание флагов, которого цикл выше не даёт.
-      const bool accepted  = outCorners.size() > nBefore;
-      const bool duplicate = !accepted && std::any_of(outCorners.cbegin(), outCorners.cend(), [&cand](const IonoObs& added) {
-         return (std::fabs(added.lat_rad - cand.first) < 1e-9) && (std::fabs(added.lon_rad - cand.second) < 1e-9);
-      });
-      const char* status = accepted ? "OK"
-                           : duplicate ? "DUP"
-                           : isDoNotUse ? "DNU"
-                           : isExpired ? "EXP"
-                           : !foundInGrid ? "NOGRID"
-                           : !foundInObs ? "NOOBS"
-                           : "?";
+      const auto dist2 = [&](const Cell& c) {
+         const double dPhi    = c.lat0 + (c.dLat / 2.0) - latDeg;
+         const double dLambda = c.lon0 + (c.dLon / 2.0) - lonDeg;
+         return (dPhi * dPhi) + (dLambda * dLambda);
+      };
 
-      cornerDiag << QString("c%1=(%2,%3,%4)")
-         .arg(cornerDiag.size() + 1)
-         .arg(qRadiansToDegrees(cand.first),  0, 'f', 1)
-         .arg(qRadiansToDegrees(cand.second), 0, 'f', 1)
-         .arg(QLatin1String(status));
+      std::sort(cells.begin(), cells.end(), [&](const Cell& a, const Cell& b) {
+         const double da = dist2(a);
+         const double db = dist2(b);
+
+         if (da != db) {
+            return da < db;
+         }
+
+         if (a.lat0 != b.lat0) {
+            return a.lat0 < b.lat0;
+         }
+         return a.lon0 < b.lon0;
+      });
+      return cells;
+   };
+
+   // Углы клетки: юго-западный, юго-восточный, северо-западный, северо-восточный
+   const auto cornersOf = [&](const Cell& c) {
+      return QVector<Corner>{
+         lookupCorner(c.lat0,          c.lon0),
+         lookupCorner(c.lat0,          c.lon0 + c.dLon),
+         lookupCorner(c.lat0 + c.dLat, c.lon0),
+         lookupCorner(c.lat0 + c.dLat, c.lon0 + c.dLon)
+      };
+   };
+
+   // Треугольник из трёх годных углов содержит IPP вместе с границей: прямой угол — против недостающего угла
+   // (ИКД СДКМ ред. 2.0, И.3.3.1, рис. И.4); u, v — доли клетки по долготе и широте
+   const auto ippInTriangle = [&](const Cell& c, int missing) {
+      const double u = (lonDeg - c.lon0) / c.dLon;
+      const double v = (latDeg - c.lat0) / c.dLat;
+
+      switch (missing) {
+        case 0:  return (u + v) >= 1.0 - eps; // нет ЮЗ: прямой угол на СВ
+        case 1:  return u <= v + eps;         // нет ЮВ: прямой угол на СЗ
+        case 2:  return v <= u + eps;         // нет СЗ: прямой угол на ЮВ
+        default: return (u + v) <= 1.0 + eps; // нет СВ: прямой угол на ЮЗ
+      }
+   };
+
+   const auto okCount = [](const QVector<Corner>& corners) {
+      return std::count_if(corners.cbegin(), corners.cend(), [](const Corner& k) {
+         return k.status == Status::Ok;
+      });
+   };
+
+   QString         cellTag = QStringLiteral("none");
+   QVector<Corner> shown; // углы для диагностики: выбранной клетки или первой клетки шага 1
+
+   // Выбор точек сетки — ИКД СДКМ ред. 2.0, И.3.2.1: |φ| < 60° — клетка 5×5°, треугольник 5×5°; 60° ≤ |φ| ≤ 75° —
+   // клетка и треугольник 5° по широте × 10° по долготе; затем клетка и треугольник 10×10°; иначе поправки нет.
+   // |φ| > 75° — поправки нет до отдельного среза ([ТП], решение 2026-11-23)
+   if (absLat <= 75.0 + eps) {
+      const bool lowLat = absLat < 60.0;
+
+      struct Step {
+         double      dLat;
+         double      dLon;
+         const char* cellName;
+         const char* triangleName;
+      };
+
+      const Step steps[] = {
+         { 5.0,  lowLat ? 5.0 : 10.0, lowLat ? "5x5" : "5x10", lowLat ? "tri5x5" : "tri5x10" },
+         { 10.0, 10.0,                "10x10",                 "tri10x10"                     }
+      };
+
+      for (const auto& step : steps) {
+         const auto               cells = cellsAround(step.dLat, step.dLon);
+         QVector<QVector<Corner> > cellCorners;
+
+         for (const auto& c : cells) {
+            cellCorners.push_back(cornersOf(c));
+         }
+
+         if (shown.isEmpty() && !cellCorners.isEmpty()) {
+            shown = cellCorners.first();
+         }
+
+         // Шаг 1 (3): четыре годных угла клетки
+         for (const auto& corners : cellCorners) {
+            if (okCount(corners) == 4) {
+               for (const auto& k : corners) {
+                  outCorners.push_back(k.obs);
+               }
+               cellTag = QLatin1String(step.cellName);
+               shown   = corners;
+               break;
+            }
+         }
+
+         if (!outCorners.isEmpty()) {
+            break;
+         }
+
+         // Шаг 2 (4): три годных угла клетки, IPP внутри их треугольника
+         for (int i = 0; i < cells.size(); ++i) {
+            const auto& corners = cellCorners[i];
+
+            if (okCount(corners) != 3) {
+               continue;
+            }
+            const auto missing = std::find_if(corners.cbegin(), corners.cend(), [](const Corner& k) {
+               return k.status != Status::Ok;
+            });
+
+            if (!ippInTriangle(cells[i], static_cast<int> (missing - corners.cbegin()))) {
+               continue;
+            }
+
+            for (const auto& k : corners) {
+               if (k.status == Status::Ok) {
+                  outCorners.push_back(k.obs);
+               }
+            }
+            cellTag = QLatin1String(step.triangleName);
+            shown   = corners;
+            break;
+         }
+
+         if (!outCorners.isEmpty()) {
+            break;
+         }
+      }
    }
 
-   qDebug().noquote() << QString("[STORE][IONO_CELL] t=%1 ipp=(%2,%3) n=%4 %5")
+   // Диагностика [STORE][IONO_CELL]: углы выбранной клетки (или первой клетки шага 1) со статусами и тип клетки
+   QStringList cornerDiag;
+
+   for (const auto& k : shown) {
+      cornerDiag << QString("c%1=(%2,%3,%4)")
+         .arg(cornerDiag.size() + 1)
+         .arg(k.latDeg, 0, 'f', 1)
+         .arg(k.lonDeg, 0, 'f', 1)
+         .arg(QLatin1String(statusName(k.status)));
+   }
+
+   qDebug().noquote() << QString("[STORE][IONO_CELL] t=%1 ipp=(%2,%3) n=%4 %5 cell=%6")
       .arg(t.toString(Qt::ISODate))
       .arg(qRadiansToDegrees(ippLat), 0, 'f', 3)
       .arg(qRadiansToDegrees(ippLon), 0, 'f', 3)
       .arg(outCorners.size())
-      .arg(cornerDiag.join(QLatin1Char(' ')));
+      .arg(cornerDiag.join(QLatin1Char(' ')))
+      .arg(cellTag);
 
-   return outCorners.size();
+   return static_cast<int> (outCorners.size());
 }
 
 bool SBASCorrectionStore::ionoVerticalAt(double           ippLat,

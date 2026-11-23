@@ -214,8 +214,8 @@ TEST(SBASCorrectionStore, LongTermSelectionIODPAndVelocity) {
 TEST(SBASCorrectionStore, IonoBilinearInterpolation) {
    SBASCorrectionStore st;
 
-   // Type 18: снимок Band=0, IODI=1, 4 узла квадратом:
-   // (lat,lon) в градусах: (10,20), (10,21), (11,20), (11,21)
+   // Type 18: снимок Band=0, IODI=1, 4 узла клетки 5×5° (ИКД СДКМ, И.3.2.1):
+   // (lat,lon) в градусах: (10,20), (10,25), (15,20), (15,25)
    // idPoint условные: 1,2,3,4
    auto igp18 = makeMsg<MSG_IONOSPHERIC_GRID_POINT_MASK> ("2025-01-01 00:00:00");
 
@@ -223,9 +223,9 @@ TEST(SBASCorrectionStore, IonoBilinearInterpolation) {
    {
       MSG_IONOSPHERIC_GRID_POINT_MASK::NODE_GRID n;
       n.idPoint = 1; n.lat = 10; n.lon = 20; igp18->coordinatesRange.push_back(n);
-      n.idPoint = 2; n.lat = 10; n.lon = 21; igp18->coordinatesRange.push_back(n);
-      n.idPoint = 3; n.lat = 11; n.lon = 20; igp18->coordinatesRange.push_back(n);
-      n.idPoint = 4; n.lat = 11; n.lon = 21; igp18->coordinatesRange.push_back(n);
+      n.idPoint = 2; n.lat = 10; n.lon = 25; igp18->coordinatesRange.push_back(n);
+      n.idPoint = 3; n.lat = 15; n.lon = 20; igp18->coordinatesRange.push_back(n);
+      n.idPoint = 4; n.lat = 15; n.lon = 25; igp18->coordinatesRange.push_back(n);
    }
    st.parsed_[MESSAGE_TYPE::IONOSPHERIC_GRID_POINT_MASK].push_back(igp18);
 
@@ -243,9 +243,9 @@ TEST(SBASCorrectionStore, IonoBilinearInterpolation) {
 
    st.buildCorrectionIndex();
 
-   // IPP в центре клетки: (10.5°, 20.5°)
+   // IPP в центре клетки: (12.5°, 22.5°)
    double vdelay = 0.0, varv = 0.0;
-   bool   ok = st.ionoVerticalAt(qDegreesToRadians(10.5), qDegreesToRadians(20.5),
+   bool   ok = st.ionoVerticalAt(qDegreesToRadians(12.5), qDegreesToRadians(22.5),
                                  T("2025-01-01 00:01:00"), vdelay, varv);
    ASSERT_TRUE(ok);
    // Билинейно в центре — среднее: (2+4+6+8)/4 = 5
