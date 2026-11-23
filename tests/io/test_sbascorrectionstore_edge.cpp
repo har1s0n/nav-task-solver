@@ -201,7 +201,7 @@ TEST(SBASCorrectionStore_Edge, Iono_IODI_Mismatch_Fails) {
    // Type 26: тот же узел, но IODI=2
    auto igp26 = makeMsg<MSG_IONOSPHERIC_DELAY_CORRECTIONS> ("2025-01-01 00:00:30");
    igp26->numberBand = 0; igp26->iod = 2;
-   { MSG_IONOSPHERIC_DELAY_CORRECTIONS::BlockPoint b; b.idPoint = 1; b.igp = 5.0; b.sigma_give = 0.25; b.doNotUse = false;
+   { MSG_IONOSPHERIC_DELAY_CORRECTIONS::BlockPoint b; b.idPoint = 1; b.igp = 5.0; b.sigma_give = 0.25;
      igp26->points.push_back(b); }
    st.parsed_[MESSAGE_TYPE::IONOSPHERIC_DELAY_CORRECTIONS].push_back(igp26);
 
@@ -235,7 +235,7 @@ TEST(SBASCorrectionStore_Edge, Iono_OnNode_ReturnsNodeValue) {
    igp26->numberBand = 0; igp26->iod = 1;
    {
       MSG_IONOSPHERIC_DELAY_CORRECTIONS::BlockPoint b;
-      b.sigma_give = 0.25; b.doNotUse = false;
+      b.sigma_give = 0.25;
       b.idPoint    = 1; b.igp = 7.0; igp26->points.push_back(b);
       b.idPoint    = 2; b.igp = 4.0; igp26->points.push_back(b);
       b.idPoint    = 3; b.igp = 6.0; igp26->points.push_back(b);
@@ -274,7 +274,7 @@ TEST(SBASCorrectionStore_Edge, Iono_MissingNode_ThreePointInterp) {
    igp26->numberBand = 0; igp26->iod = 1;
    {
       MSG_IONOSPHERIC_DELAY_CORRECTIONS::BlockPoint b;
-      b.sigma_give = 0.25; b.doNotUse = false;
+      b.sigma_give = 0.25;
       b.idPoint    = 1; b.igp = 2.0; igp26->points.push_back(b);
       b.idPoint    = 2; b.igp = 4.0; igp26->points.push_back(b);
       b.idPoint    = 3; b.igp = 6.0; igp26->points.push_back(b);
@@ -291,6 +291,48 @@ TEST(SBASCorrectionStore_Edge, Iono_MissingNode_ThreePointInterp) {
    EXPECT_NEAR(vd,  5.0,   1e-12);
    // σ²_UIVE = Σ Wn·σ²n,ionogrid (И.36) = 0.5·0.25 + 0·0.25 + 0.5·0.25 = 0.25 м²
    EXPECT_NEAR(var, 0.25,  1e-12);
+}
+
+// ---------- IONO: узел «Не использовать» исключается из клетки (временное правило до И.3.3.1, решение 2026-11-23) ----------
+TEST(SBASCorrectionStore_Edge, Iono_DelayDoNotUse_CornerExcluded) {
+   SBASCorrectionStore st;
+
+   // 18: четыре узла клетки 40N–45N × 60E–65E; номера узлов подряд с 1, поэтому порядковый номер точки MT26
+   // совпадает с номером узла
+   auto igp18 = makeMsg<MSG_IONOSPHERIC_GRID_POINT_MASK> ("2025-01-01 00:00:00");
+
+   igp18->idBand = 6; igp18->iod = 1;
+   {
+      MSG_IONOSPHERIC_GRID_POINT_MASK::NODE_GRID n;
+      n.idPoint = 1; n.lat = 40; n.lon = 60; igp18->coordinatesRange.push_back(n);
+      n.idPoint = 2; n.lat = 45; n.lon = 60; igp18->coordinatesRange.push_back(n);
+      n.idPoint = 3; n.lat = 40; n.lon = 65; igp18->coordinatesRange.push_back(n);
+      n.idPoint = 4; n.lat = 45; n.lon = 65; igp18->coordinatesRange.push_back(n);
+   }
+   st.parsed_[MESSAGE_TYPE::IONOSPHERIC_GRID_POINT_MASK].push_back(igp18);
+
+   // 26: у узла 4 задержка 111111111₂ = 63,875 м — «Не использовать» (ИКД СДКМ, И.3.2.1, И.3.3.1)
+   auto igp26 = makeMsg<MSG_IONOSPHERIC_DELAY_CORRECTIONS> ("2025-01-01 00:00:30");
+   igp26->numberBand = 6; igp26->idBand = 0; igp26->iod = 1;
+   {
+      MSG_IONOSPHERIC_DELAY_CORRECTIONS::BlockPoint b;
+      b.idPoint = 1; b.igp = 1.0; b.sigma_give = 0.1; igp26->points.push_back(b);
+      b.idPoint = 2; b.igp = 1.0; b.sigma_give = 0.2; igp26->points.push_back(b);
+      b.idPoint = 3; b.igp = 1.0; b.sigma_give = 0.3; igp26->points.push_back(b);
+      b.idPoint = 4; b.igp = 63.875; b.sigma_give = 1.0; b.delayDoNotUse = true; igp26->points.push_back(b);
+   }
+   st.parsed_[MESSAGE_TYPE::IONOSPHERIC_DELAY_CORRECTIONS].push_back(igp26);
+
+   st.buildCorrectionIndex();
+
+   double vd = 0.0, var = 0.0;
+   bool   ok = st.ionoVerticalAt(qDegreesToRadians(41.0), qDegreesToRadians(61.0),
+                                 T("2025-01-01 00:01:00"), vd, var);
+   ASSERT_TRUE(ok);
+   // По трём узлам (И.18), IPP 41N 61E: xpp = ypp = 0,2 → W(40N 60E) = 0,6, W(40N 65E) = 0,2, W(45N 60E) = 0,2;
+   // σ²_UIVE = Σ Wn·σ²n (И.36) = 0,6·0,1 + 0,2·0,3 + 0,2·0,2 = 0,16 м² (вручную). С узлом 4 вышло бы
+   // по четырём узлам 0,64·0,1 + 0,16·0,3 + 0,16·0,2 + 0,04·1,0 = 0,184 м²
+   EXPECT_NEAR(var, 0.16, 1e-12);
 }
 
 // ---------- LongTerm: выбор по смене FAST IODP ----------

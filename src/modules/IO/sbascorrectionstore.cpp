@@ -870,7 +870,9 @@ void SBASCorrectionStore::buildTimelines() {
                   itNode.value().second,
                   bp.igp,
                   bp.sigma_give,
-                  bp.doNotUse
+                  // Узел исключается из клетки при «Нет мониторинга» (GIVEI = 15) или «Не использовать»
+                  // (задержка 111111111₂) — временное правило до И.3.3.1 (решение 2026-11-23)
+                  bp.giveiNotMonitored || bp.delayDoNotUse
                });
             }
          }

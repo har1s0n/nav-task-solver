@@ -234,10 +234,10 @@ TEST(SBASCorrectionStore, IonoBilinearInterpolation) {
    igp26->numberBand = 0; igp26->iod = 1;
    {
       MSG_IONOSPHERIC_DELAY_CORRECTIONS::BlockPoint b;
-      b.idPoint = 1; b.igp = 2.0; b.sigma_give = 0.25; b.doNotUse = false; igp26->points.push_back(b);
-      b.idPoint = 2; b.igp = 4.0; b.sigma_give = 0.25; b.doNotUse = false; igp26->points.push_back(b);
-      b.idPoint = 3; b.igp = 6.0; b.sigma_give = 0.25; b.doNotUse = false; igp26->points.push_back(b);
-      b.idPoint = 4; b.igp = 8.0; b.sigma_give = 0.25; b.doNotUse = false; igp26->points.push_back(b);
+      b.idPoint = 1; b.igp = 2.0; b.sigma_give = 0.25; igp26->points.push_back(b);
+      b.idPoint = 2; b.igp = 4.0; b.sigma_give = 0.25; igp26->points.push_back(b);
+      b.idPoint = 3; b.igp = 6.0; b.sigma_give = 0.25; igp26->points.push_back(b);
+      b.idPoint = 4; b.igp = 8.0; b.sigma_give = 0.25; igp26->points.push_back(b);
    }
    st.parsed_[MESSAGE_TYPE::IONOSPHERIC_DELAY_CORRECTIONS].push_back(igp26);
 
