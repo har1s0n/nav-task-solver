@@ -30,6 +30,7 @@ private:
                                 const Satellite&   sat,
                                 const QDateTime&   epoch,
                                 double             clockL3,
+                                double             tgdGps_s,
                                 qint64*            dcbMissingCounter) const;
 
    double computeBroadcastClockL1_GLO(const  rinex::R_TIME& tr,

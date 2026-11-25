@@ -843,7 +843,7 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
                r_sp3_pc.z - nav_m.z
             };
 
-            const double clkSp3L1 = correctSp3ClockL3toL1(ctx, sat, epoch, sp3Rec.clock, &dcbMissing);
+            const double clkSp3L1 = correctSp3ClockL3toL1(ctx, sat, epoch, sp3Rec.clock, navRec.TGD, &dcbMissing);
             const double clkNavL1 = computeBroadcastClockL1(sat, navRec, epoch);
 
             const double orbitProj_m =
@@ -1092,13 +1092,15 @@ double navsolver::ErrorCalculator::correctSp3ClockL3toL1(pipeline::Context& ctx,
                                                          const Satellite&   sat,
                                                          const QDateTime&   epoch,
                                                          double             clockL3) const {
-   return correctSp3ClockL3toL1(ctx, sat, epoch, clockL3, nullptr);
+   // Без TGD — у GPS без приведения к L1; вызывают только несобираемые тесты (ревью 2026-11-23, разд. 4.1)
+   return correctSp3ClockL3toL1(ctx, sat, epoch, clockL3, 0.0, nullptr);
 }
 
 double navsolver::ErrorCalculator::correctSp3ClockL3toL1(pipeline::Context& ctx,
                                                          const Satellite&   sat,
                                                          const QDateTime&   epoch,
                                                          double             clockL3,
+                                                         double             tgdGps_s,
                                                          qint64*            dcbMissingCounter) const {
    double sp3ClockSec = (std::fabs(clockL3) > 1e-3) ? (clockL3 * 1e-6) : clockL3;
 
@@ -1110,6 +1112,10 @@ double navsolver::ErrorCalculator::correctSp3ClockL3toL1(pipeline::Context& ctx,
       } else if (dcbMissingCounter) {
          ++(*dcbMissingCounter);
       }
+   } else if (sat.getSystem() == SatelliteSystem::TYPE::GPS) {
+      // (t)_L1 = t − T_GD — ИКД СДКМ ред. 2.0, И.2.2, ф. (И.3), как у бортовых часов (computeBroadcastClockL1_GPS);
+      // для часов SP3 GPS — [ТП], решение 2026-11-25 (DEBUG_STATE §1.12)
+      sp3ClockSec -= tgdGps_s;
    }
 
    return sp3ClockSec;
