@@ -22,84 +22,6 @@ int extractLtIod(const T& s) {
    return static_cast<int> (s.iode);
 }
 
-namespace {
-struct Daf0Summary {
-   qint64 count{ 0 };
-   qint64 pos{ 0 };
-   qint64 neg{ 0 };
-   qint64 zero{ 0 };
-
-   double sumAbsPos{ 0.0 };
-   double sumAbsNeg{ 0.0 };
-
-   double maxAbsPos{ 0.0 };
-   double maxAbsNeg{ 0.0 };
-};
-
-static inline void accumulateDaf0Summary(Daf0Summary& s, double v) {
-   ++s.count;
-
-   if (v > 0.0) {
-      ++s.pos;
-      const double a = std::abs(v);
-      s.sumAbsPos += a;
-
-      if (a > s.maxAbsPos) {
-         s.maxAbsPos = a;
-      }
-   } else if (v < 0.0) {
-      ++s.neg;
-      const double a = std::abs(v);
-      s.sumAbsNeg += a;
-
-      if (a > s.maxAbsNeg) {
-         s.maxAbsNeg = a;
-      }
-   } else {
-      ++s.zero;
-   }
-}
-
-static inline void printDaf0Summary(const QString& tag, const Daf0Summary& s) {
-   const double meanAbsPos = (s.pos > 0) ? (s.sumAbsPos / static_cast<double> (s.pos)) : 0.0;
-   const double meanAbsNeg = (s.neg > 0) ? (s.sumAbsNeg / static_cast<double> (s.neg)) : 0.0;
-
-   qInfo().noquote()
-      << QString("[%1] count=%2 | pos=%3 neg=%4 zero=%5 | "
-                 "mean|pos|=%6 mean|neg|=%7 | max|pos|=%8 max|neg|=%9")
-      .arg(tag)
-      .arg(s.count)
-      .arg(s.pos)
-      .arg(s.neg)
-      .arg(s.zero)
-      .arg(meanAbsPos,  0, 'e', 6)
-      .arg(meanAbsNeg,  0, 'e', 6)
-      .arg(s.maxAbsPos, 0, 'e', 6)
-      .arg(s.maxAbsNeg, 0, 'e', 6);
-}
-} // namespace
-
-void SBASCorrectionStore::logLt25GlonassStoreDaf0Summary() const {
-   Daf0Summary s;
-
-   for (auto it = longTermBySat_.cbegin(); it != longTermBySat_.cend(); ++it) {
-      const Satellite& sat = it.key();
-
-      if (sat.getSystem() != SatelliteSystem::TYPE::GLONASS) {
-         continue;
-      }
-
-      for (const auto& e : it.value()) {
-         if ((e.source == LongTermCorrectionEntry::Source::From25) &&
-             !e.hasVelocity) {
-            accumulateDaf0Summary(s, e.deltaAf0);
-         }
-      }
-   }
-
-   printDaf0Summary(QStringLiteral("LT25_GLO_STORE_DAF0_SUMMARY"), s);
-}
-
 bool SBASCorrectionStore::load(SourceType type, const QString& path) {
    parsed_.clear();
    parsedMessages_.clear();
@@ -933,26 +855,6 @@ std::optional<double> SBASCorrectionStore::udreSigma_m2(const Satellite& sat, co
    return std::nullopt;
 }
 
-std::optional<double> SBASCorrectionStore::udreBound_m(const Satellite& sat, const QDateTime& t) const {
-   if (const auto* e = selectedUdreEntry(sat, t)) {
-      if (e->doNotUse || !qIsFinite(e->bound_m)) {
-         return std::nullopt;
-      }
-      return e->bound_m;
-   }
-   return std::nullopt;
-}
-
-std::optional<int> SBASCorrectionStore::udreIndex(const Satellite& sat, const QDateTime& t) const {
-   if (const auto* e = selectedUdreEntry(sat, t)) {
-      if (e->doNotUse) {
-         return std::nullopt;
-      }
-      return e->udreIndex;
-   }
-   return std::nullopt;
-}
-
 std::optional<double> SBASCorrectionStore::udreSigmaEff_m2(const Satellite& sat, const QDateTime& t) const {
    auto s2 = udreSigma_m2(sat, t);
 
@@ -1083,13 +985,6 @@ std::optional<DegrParams> SBASCorrectionStore::degradation(const Satellite& sat,
       }
    }
    return std::nullopt;
-}
-
-const IonoBandSnapshot*SBASCorrectionStore::pickBandSnapshot(double ippLat, double ippLon, const QDateTime& t) const {
-   Q_UNUSED(ippLat);
-   Q_UNUSED(ippLon);
-   Q_UNUSED(t);
-   return nullptr; // больше не используется, заменено на getActiveGrid
 }
 
 // ---------------- IONO helpers/interp ----------------
@@ -1565,38 +1460,6 @@ bool SBASCorrectionStore::ionoVerticalAt(double           ippLat,
    }
 
    return false;
-}
-
-std::optional<double> SBASCorrectionStore::giveVar_m2(double ippLat, double ippLon, const QDateTime& t) const {
-   double bestD = std::numeric_limits<double>::max();
-   double best  = -1;
-
-   for (const auto& o : ionoObs_) {
-      if ((t >= o.start) && (t < o.end)) {
-         if (double d = haversine(ippLat, ippLon, o.lat_rad, o.lon_rad); (d < bestD)) {
-            bestD = d;
-            best  = o.sigma_v_m2;
-         }
-      }
-   }
-
-   return best >= 0 ? std::optional<double> (best) : std::nullopt;
-}
-
-std::optional<double> SBASCorrectionStore::giveVDelay_m(double ippLat, double ippLon, const QDateTime& t) const {
-   double bestD = std::numeric_limits<double>::max();
-   double best  = -1;
-
-   for (const auto& o : ionoObs_) {
-      if ((t >= o.start) && (t < o.end)) {
-         if (double d = haversine(ippLat, ippLon, o.lat_rad, o.lon_rad); (d < bestD)) {
-            bestD = d;
-            best  = o.vdelay_m;
-         }
-      }
-   }
-
-   return best >= 0 ? std::optional<double> (best) : std::nullopt;
 }
 
 std::optional<LongTermCorrectionEntry> SBASCorrectionStore::getLongTermCorrection(const Satellite& sat, const QDateTime& t) const {

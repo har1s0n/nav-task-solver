@@ -138,14 +138,6 @@ public:
       buildTimelines();
    }
 
-   const QMap<sbas::MESSAGE_TYPE, QVector<std::shared_ptr<sbas::MSG> > > &messages() const {
-      return parsed_;
-   }
-
-   QVector<std::shared_ptr<sbas::MSG> > getByType(sbas::MESSAGE_TYPE t) const {
-      return parsed_.value(t);
-   }
-
    // ---- PRN resolve ----
    std::optional<Satellite> resolveByLocalIndex(int              localIdx,
                                                 const QDateTime& t) const;
@@ -159,12 +151,6 @@ public:
    // ---- UDRE ----
    std::optional<double> udreSigma_m2(const Satellite& sat,
                                       const QDateTime& t) const;
-
-   std::optional<double> udreBound_m(const Satellite& sat,
-                                     const QDateTime& t) const;
-
-   std::optional<int>    udreIndex(const Satellite& sat,
-                                   const QDateTime& t) const;
 
    // σ²_flt по ИКД СДКМ ред. 2.0, И.4.3 ф. (И.26) с деградацией быстрых поправок ε_fc по И.4.4 ф. (И.29):
    // типы 7 (a, t_lat) и 10 (RSS_UDRE); δUDRE = 1, ε_rrc = ε_ltc = ε_er = 0
@@ -198,15 +184,6 @@ public:
                        double&          vdelay_m,
                        double&          var_v_m2) const;
 
-   // NN-геттеры оставлены для совместимости
-   std::optional<double> giveVar_m2(double           ippLat_rad,
-                                    double           ippLon_rad,
-                                    const QDateTime& t) const;
-
-   std::optional<double> giveVDelay_m(double           ippLat_rad,
-                                      double           ippLon_rad,
-                                      const QDateTime& t) const;
-
    // ---- LONG-TERM ----
    std::optional<LongTermCorrectionEntry> getLongTermCorrection(const Satellite& sat,
                                                                 const QDateTime& t) const;
@@ -215,13 +192,6 @@ public:
 
    // ---- Time offsets ----
    std::optional<double> gpsGlonassOffset(const QDateTime& t) const;
-
-   void                  setGpsGlonassOffsets(const QVector<TimeOffsetInterval>& v) {
-      gpsGloOffsets_ = v;
-   }
-
-   // public:
-   void logLt25GlonassStoreDaf0Summary() const;
 
 private:
 
@@ -243,16 +213,6 @@ private:
                                                    const QDateTime& t) const;
    const LongTermCorrectionEntry*selectedLongTermEntry(const Satellite& sat,
                                                        const QDateTime& t) const;
-
-   static inline double          haversine(double la1, double lo1, double la2, double lo2) {
-      const double dlat = la2 - la1;
-      const double dlon = lo2 - lo1;
-      const double a    =
-         qSin(dlat / 2.0) * qSin(dlat / 2.0) +
-         qCos(la1) * qCos(la2) * qSin(dlon / 2.0) * qSin(dlon / 2.0);
-
-      return 2.0 * std::atan2(qSqrt(a), qSqrt(qMax(1.0 - a, 0.0)));
-   }
 
    static inline double wrapLon(double lon) {
       while (lon >= M_PI) {
@@ -299,10 +259,6 @@ private:
                                        double                     ippLat,
                                        double                     ippLon,
                                        QVector<IonoObs>&          outCorners) const;
-
-   const IonoBandSnapshot*pickBandSnapshot(double           ippLat,
-                                           double           ippLon,
-                                           const QDateTime& t) const;
 
 private:
 
