@@ -15,7 +15,7 @@
 #include <inav/SBAS>
 
 namespace io {
-enum class SourceType { FILE_HEX, FILE_CSV, DATABASE };
+enum class SourceType { FILE_HEX, FILE_CSV };
 
 // ---------------- PRN MASK интервал ----------------
 struct PrnMaskInterval {
@@ -199,7 +199,6 @@ private:
 
    bool loadHex(const QString& path);
    bool loadCsv(const QString& path);
-   bool loadDb();
 
    // ---- helpers ----
 

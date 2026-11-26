@@ -29,7 +29,6 @@ bool SBASCorrectionStore::load(SourceType type, const QString& path) {
    switch (type) {
      case SourceType::FILE_HEX: ok = loadHex(path); break;
      case SourceType::FILE_CSV: ok = loadCsv(path); break;
-     case SourceType::DATABASE: ok = loadDb();      break;
    }
 
    if (ok) {
@@ -120,10 +119,6 @@ bool SBASCorrectionStore::loadCsv(const QString& path) {
       }
    }
    return parsed > 0;
-}
-
-bool SBASCorrectionStore::loadDb() {
-   return false;
 }
 
 std::optional<Satellite> SBASCorrectionStore::resolveByLocalIndex(int localIdx, const QDateTime& t) const {
