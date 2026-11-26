@@ -302,6 +302,22 @@ bool NavigationTaskSolver::execute(pipeline::Context& ctx) {
             base.H[2] = -geom.los.z;
             base.H[3] = 1.0;
 
+            // ###
+            // Строка H и невязки обоих режимов на входе решения (срез 11, DEBUG_STATE §1.17)
+            if (itPoint == itEpoch.value().constBegin()) {
+               qDebug().noquote()
+                  << QString("[NTS][OBS] epoch=%1 sat=%2 el=%3 H=(%4,%5,%6) y_abs=%7 y_sbas=%8")
+                  .arg(epoch.toString(Qt::ISODate))
+                  .arg(geom.sat.toString())
+                  .arg(geom.elevation_deg, 0, 'f', 2)
+                  .arg(base.H[0],          0, 'f', 9)
+                  .arg(base.H[1],          0, 'f', 9)
+                  .arg(base.H[2],          0, 'f', 9)
+                  .arg(itRes->deltaSp3,    0, 'f', 4)
+                  .arg(itRes->residual,    0, 'f', 4);
+            }
+            // ###
+
             // Абсолютный режим: deltaSp3
             if (qIsFinite(itRes->deltaSp3)) {
                LeastSquaresSolver::Observation oAbs = base;
