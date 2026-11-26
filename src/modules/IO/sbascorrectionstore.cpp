@@ -1,7 +1,6 @@
 #include "sbascorrectionstore.h"
 #include <QFile>
 #include <QTextStream>
-#include <QtCore/qfileinfo.h>
 #include <QtMath>
 #include <limits>
 #include <algorithm>
@@ -47,7 +46,7 @@ bool SBASCorrectionStore::loadHex(const QString& path) {
       return false;
    }
    QTextStream in(&file);
-   int total = 0, parsed = 0;
+   int parsed = 0;
 
    while (!in.atEnd()) {
       const QString line = in.readLine().trimmed();
@@ -71,7 +70,6 @@ bool SBASCorrectionStore::loadHex(const QString& path) {
          continue;
       }
 
-      ++total;
       auto result = parser_.parse(testRawHex);
 
       if ((result.msgStatus == sbas::PARSE_STATUS::OK) && result.msg) {
@@ -91,7 +89,7 @@ bool SBASCorrectionStore::loadCsv(const QString& path) {
    }
    QTextStream in(&file);
    QString     header = in.readLine(); Q_UNUSED(header);
-   int total = 0, parsed = 0;
+   int parsed = 0;
 
    while (!in.atEnd()) {
       const QString line = in.readLine().trimmed();
@@ -113,7 +111,6 @@ bool SBASCorrectionStore::loadCsv(const QString& path) {
          continue;
       }
 
-      ++total;
       auto result = parser_.parse(rawHex);
 
       if ((result.msgStatus == sbas::PARSE_STATUS::OK) && result.msg) {
@@ -315,8 +312,7 @@ void SBASCorrectionStore::buildTimelines() {
       });
    }
 
-   QDateTime maxRecv, tMax;
-   bool tMaxInit = false;
+   QDateTime maxRecv;
 
    for (auto it = parsed_.begin(); it != parsed_.end(); ++it) {
       for (const auto& msg : it.value()) {
@@ -324,18 +320,10 @@ void SBASCorrectionStore::buildTimelines() {
             continue;
          }
 
-         if (!tMaxInit || (msg->recvTime > tMax)) {
-            tMax = msg->recvTime; tMaxInit = true;
-         }
-
          if (!maxRecv.isValid() || (msg->recvTime > maxRecv)) {
             maxRecv = msg->recvTime;
          }
       }
-   }
-
-   if (!tMaxInit) {
-      tMax = QDateTime();
    }
 
    // --------- NETWORK OFFSET / TIME OFFSET (type 12) ---------
@@ -550,8 +538,6 @@ void SBASCorrectionStore::buildTimelines() {
       }
 
       for (const auto& s : m->satellites_code_1) {
-         const auto satResolved = resolveByMaskNumber(s.prn, m->recvTime);
-
          if (auto sat = resolveByMaskNumber(s.prn, m->recvTime)) {
             longTermBySat_[*sat].push_back({
                m->recvTime,
@@ -571,8 +557,6 @@ void SBASCorrectionStore::buildTimelines() {
       }
 
       for (const auto& s : m->satellites_code_0) {
-         const auto satResolved = resolveByMaskNumber(s.prn, m->recvTime);
-
          if (auto sat = resolveByMaskNumber(s.prn, m->recvTime)) {
             longTermBySat_[*sat].push_back({
                m->recvTime,
@@ -672,7 +656,7 @@ void SBASCorrectionStore::buildTimelines() {
                                     }
                                  };
 
-   auto fixOverlapsSoftSameStart = [](auto& mapOfVecs, const char* tag) {
+   auto fixOverlapsSoftSameStart = [](auto& mapOfVecs) {
                                       for (auto it = mapOfVecs.begin(); it != mapOfVecs.end(); ++it) {
                                          auto& vec = it.value();
 
@@ -690,7 +674,7 @@ void SBASCorrectionStore::buildTimelines() {
                                          for (int i = 0; i < vec.size() - 1; ++i) {
                                             if (vec[i].start < vec[i + 1].start) {
                                                vec[i].end = qMin(vec[i].end, vec[i + 1].start);
-                                            } else if (vec[i].start == vec[i + 1].start) {}
+                                            }
                                          }
 
                                          vec.erase(
@@ -703,10 +687,9 @@ void SBASCorrectionStore::buildTimelines() {
                                    };
 
    normalizeUdreSameStart(udre_);
-   // normalizeUdreSameStart(degr_);
 
-   fixOverlapsSoftSameStart(fast_,          "FAST");
-   fixOverlapsSoftSameStart(longTermBySat_, "LT");
+   fixOverlapsSoftSameStart(fast_);
+   fixOverlapsSoftSameStart(longTermBySat_);
 
    // --------- IONO MASKS (18) ---------
    QHash<int, QVector<std::shared_ptr<MSG_IONOSPHERIC_GRID_POINT_MASK> > > masksByBand;
@@ -729,8 +712,8 @@ void SBASCorrectionStore::buildTimelines() {
             vec[i]->recvTime,
             (i + 1 < vec.size() && vec[i + 1])
                     ? vec[i + 1]->recvTime
-                    : (tMaxInit ? tMax.addSecs(kIonoHoldSeconds)
-                                : vec[i]->recvTime.addSecs(kIonoHoldSeconds)),
+                    : (maxRecv.isValid() ? maxRecv.addSecs(kIonoHoldSeconds)
+                                         : vec[i]->recvTime.addSecs(kIonoHoldSeconds)),
             it.key(),
             static_cast<int> (vec[i]->iod)
          };
