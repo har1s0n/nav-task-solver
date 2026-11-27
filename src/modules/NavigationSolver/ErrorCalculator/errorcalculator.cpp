@@ -1032,14 +1032,6 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
 double navsolver::ErrorCalculator::correctSp3ClockL3toL1(pipeline::Context& ctx,
                                                          const Satellite&   sat,
                                                          const QDateTime&   epoch,
-                                                         double             clockL3) const {
-   // Без TGD — у GPS без приведения к L1; вызывают только несобираемые тесты (ревью 2026-11-23, разд. 4.1)
-   return correctSp3ClockL3toL1(ctx, sat, epoch, clockL3, 0.0, nullptr);
-}
-
-double navsolver::ErrorCalculator::correctSp3ClockL3toL1(pipeline::Context& ctx,
-                                                         const Satellite&   sat,
-                                                         const QDateTime&   epoch,
                                                          double             clockL3,
                                                          double             tgdGps_s,
                                                          qint64*            dcbMissingCounter) const {

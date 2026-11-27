@@ -24,11 +24,6 @@ private:
    double correctSp3ClockL3toL1(pipeline::Context& ctx,
                                 const Satellite&   sat,
                                 const QDateTime&   epoch,
-                                double             clockL3) const;
-
-   double correctSp3ClockL3toL1(pipeline::Context& ctx,
-                                const Satellite&   sat,
-                                const QDateTime&   epoch,
                                 double             clockL3,
                                 double             tgdGps_s,
                                 qint64*            dcbMissingCounter) const;
