@@ -54,6 +54,9 @@ endif()
 include("${INAV_FRAMEWORK_PATH}/import.cmake")
 
 add_subdirectory(src)
+
+# Тесты видны ctest из корня каталога сборки (ctest --test-dir build)
+enable_testing()
 add_subdirectory(tests)
 
 include_directories(${CMAKE_SOURCE_DIR}/include)

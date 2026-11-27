@@ -5,6 +5,7 @@ include(CTest)
 enable_testing()
 
 include(FetchContent)
+include(GoogleTest)
 
 set(GTEST_URL "https://github.com/google/googletest/archive/f8d7d77c06936315286eb55f8de22cd23c188571.zip")
 
@@ -49,6 +50,14 @@ function(nav_add_gtest TARGET_NAME)
       Qt6::Core
       ${NAVTEST_LIBS}      # цели проекта: IO, Corrections, Navigation и т.п.
   )
+
+  # Каждый TEST — отдельный тест ctest; рабочий каталог — каталог сборки модуля.
+  # PRE_TEST (с CMake 3.18): список тестов читается при запуске ctest, а не после сборки
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.18")
+    gtest_discover_tests(${TARGET_NAME} DISCOVERY_MODE PRE_TEST)
+  else()
+    gtest_discover_tests(${TARGET_NAME})
+  endif()
 endfunction()
 
 # ---------- Подкаталоги тестов по модулям ----------
