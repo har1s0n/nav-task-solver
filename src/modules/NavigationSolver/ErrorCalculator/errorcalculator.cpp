@@ -1,7 +1,6 @@
 #include "errorcalculator.h"
 #include "modules/IO/datamanager.h"
 
-#include <QTimeZone>
 #include <cmath>
 
 
@@ -84,15 +83,6 @@ static inline SbasMode detectSbasMode(bool hasFast, bool hasLt) noexcept {
       return SbasMode::LtOnly;
    }
    return SbasMode::None;
-}
-
-static inline const char*sbasModeToString(SbasMode mode) noexcept {
-   switch (mode) {
-     case SbasMode::FastLt:   return "FAST_LT";
-     case SbasMode::FastOnly: return "FAST_ONLY";
-     case SbasMode::LtOnly:   return "LT_ONLY";
-     default:                 return "NONE";
-   }
 }
 
 static inline void accumulateOutcome(Stats&   st,
