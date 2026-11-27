@@ -411,55 +411,6 @@ static inline COORD_XYZ evaluateGlonassBroadcastCoordAtEpoch(
 }
 
 // ============================================================================
-// ГЛОНАСС LT applicability (временной gate)
-// ============================================================================
-
-static inline QDateTime glonassTrFromNavRecord(const rinex::NAV_RECORD& rec) {
-   return rec.clock.epoch;
-}
-
-struct GlonassLtIodWindow {
-   int  V_sec{ 0 };
-   int  L_sec{ 0 };
-   bool valid{ false };
-};
-
-static inline GlonassLtIodWindow decodeGlonassLtIod(const int iod) noexcept {
-   if ((iod < 0) || (iod > 255)) {
-      return {};
-   }
-
-   const int vBits = (iod & 0x1F);
-   const int lBits = ((iod >> 5) & 0x07);
-
-   GlonassLtIodWindow out;
-   out.V_sec = vBits * 30;
-   out.L_sec = lBits * 30;
-   out.valid = (out.V_sec >= 30) && (out.V_sec <= 960) &&
-               (out.L_sec >= 0)  && (out.L_sec <= 210);
-
-   return out;
-}
-
-static inline bool passesGlonassLtApplicability(const rinex::NAV_RECORD&           navRec,
-                                                const io::LongTermCorrectionEntry& lt) {
-   const auto w = decodeGlonassLtIod(lt.iod);
-
-   if (!w.valid || !lt.recvTime.isValid()) {
-      return false;
-   }
-   const auto tr = glonassTrFromNavRecord(navRec).addSecs(-900);
-
-   if (!tr.isValid()) {
-      return false;
-   }
-   const int  dtSec = static_cast<int> (tr.toUTC().secsTo(lt.recvTime.toUTC()));
-   const bool ok    = (dtSec >= w.L_sec) && (dtSec <= (w.L_sec + w.V_sec));
-
-   return ok;
-}
-
-// ============================================================================
 // LT correction helpers
 // ============================================================================
 
