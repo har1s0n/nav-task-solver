@@ -203,6 +203,23 @@ const Entry* latestApplicable(const QVector<Entry>&       vec,
    }
    return nullptr;
 }
+
+// Порядок ionoObs_: точка сетки (band, IODI, idPoint), затем начало действия. Один и тот же порядок
+// нужен сортировке в buildTimelines и двоичному поиску (std::upper_bound) в findCellCorners
+bool ionoObsLess(const IonoObs& a, const IonoObs& b) {
+   if (a.band != b.band) {
+      return a.band < b.band;
+   }
+
+   if (a.iodi != b.iodi) {
+      return a.iodi < b.iodi;
+   }
+
+   if (a.idPoint != b.idPoint) {
+      return a.idPoint < b.idPoint;
+   }
+   return a.start < b.start;
+}
 } // namespace
 
 const FastEntry*SBASCorrectionStore::selectedFastEntry(const Satellite& sat, const QDateTime& t) const {
@@ -768,20 +785,7 @@ void SBASCorrectionStore::buildTimelines() {
       }
    }
 
-   std::sort(ionoObs_.begin(), ionoObs_.end(), [](const IonoObs& a, const IonoObs& b) {
-      if (a.band != b.band) {
-         return a.band < b.band;
-      }
-
-      if (a.iodi != b.iodi) {
-         return a.iodi < b.iodi;
-      }
-
-      if (a.idPoint != b.idPoint) {
-         return a.idPoint < b.idPoint;
-      }
-      return a.start < b.start;
-   });
+   std::sort(ionoObs_.begin(), ionoObs_.end(), ionoObsLess);
 
    for (int i = 0; i < ionoObs_.size() - 1; ++i) {
       if ((ionoObs_[i].band == ionoObs_[i + 1].band) &&
@@ -1007,21 +1011,6 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
       }
    };
 
-   const auto obsLess = [](const IonoObs& a, const IonoObs& b) {
-      if (a.band != b.band) {
-         return a.band < b.band;
-      }
-
-      if (a.iodi != b.iodi) {
-         return a.iodi < b.iodi;
-      }
-
-      if (a.idPoint != b.idPoint) {
-         return a.idPoint < b.idPoint;
-      }
-      return a.start < b.start;
-   };
-
    // Долгота угла — в [−180°, 180°), как у узлов маски (wrapLon)
    const auto wrapDeg = [](double lon) {
       double x = std::fmod(lon + 180.0, 360.0);
@@ -1060,7 +1049,7 @@ int SBASCorrectionStore::findCellCorners(const QVector<ActiveNode>& grid,
          key.idPoint = node.idPoint;
          key.start   = t;
 
-         const auto it = std::upper_bound(ionoObs_.cbegin(), ionoObs_.cend(), key, obsLess);
+         const auto it = std::upper_bound(ionoObs_.cbegin(), ionoObs_.cend(), key, ionoObsLess);
 
          if (it == ionoObs_.cbegin()) {
             continue;
