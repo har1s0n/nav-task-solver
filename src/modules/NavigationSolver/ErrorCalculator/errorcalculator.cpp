@@ -154,19 +154,6 @@ static inline double secondsOfWeekUtc(const QDateTime& tUtc) noexcept {
    return static_cast<double> (mod);
 }
 
-static inline double wrapWeek(double dt) noexcept {
-   constexpr double HALF_WEEK = 302400.0;
-
-   if (dt >  HALF_WEEK) {
-      dt -= 2.0 * HALF_WEEK;
-   }
-
-   if (dt < -HALF_WEEK) {
-      dt += 2.0 * HALF_WEEK;
-   }
-   return dt;
-}
-
 static inline double wrapGpsWeekSeconds(double dt) noexcept {
    constexpr double WEEK = 604800.0;
    constexpr double HALF = WEEK / 2.0;
@@ -1070,7 +1057,7 @@ double navsolver::ErrorCalculator::computeBroadcastClockL1_GPS(const rinex::NAV_
    const auto&  tr  = navRec.clock;
    const double toc = secondsOfWeekUtc(tr.epoch);
    const double tow = secondsOfWeekUtc(epoch);
-   const double dt  = wrapWeek(tow - toc);
+   const double dt  = wrapGpsWeekSeconds(tow - toc);
 
    const double clkL1 = tr.svClockBias + tr.svClockDrift * dt + tr.svClockDriftRate * dt * dt;
 
