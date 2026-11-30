@@ -239,41 +239,17 @@ const UdreEntry*SBASCorrectionStore::selectedUdreEntry(const Satellite& sat,
 
    // 1) Пытаемся найти запись, согласованную с текущим FAST IODF
    if (curFastIodf) {
-      for (auto rit = vec.crbegin(); rit != vec.crend(); ++rit) {
-         const auto& e = *rit;
+      const auto* e = latestApplicable(vec, t, maskIodp, [&curFastIodf](const UdreEntry& u) {
+         return u.iodf == *curFastIodf;
+      });
 
-         if (!((t >= e.start) && (t < e.end))) {
-            continue;
-         }
-
-         if (maskIodp && (e.iodp >= 0) && (e.iodp != *maskIodp)) {
-            continue;
-         }
-
-         if (e.iodf == *curFastIodf) {
-            return &e;
-         }
+      if (e) {
+         return e;
       }
    }
 
    // 2) Временный fallback для type 6 без привязки по IODF
-   for (auto rit = vec.crbegin(); rit != vec.crend(); ++rit) {
-      const auto& e = *rit;
-
-      if (!((t >= e.start) && (t < e.end))) {
-         continue;
-      }
-
-      if (maskIodp && (e.iodp >= 0) && (e.iodp != *maskIodp)) {
-         continue;
-      }
-
-      if (e.iodf < 0) {
-         return &e;
-      }
-   }
-
-   return nullptr;
+   return latestApplicable(vec, t, maskIodp, [](const UdreEntry& u) { return u.iodf < 0; });
 }
 
 const LongTermCorrectionEntry*SBASCorrectionStore::selectedLongTermEntry(const Satellite& sat, const QDateTime& t) const {
