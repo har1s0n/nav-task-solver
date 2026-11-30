@@ -263,7 +263,6 @@ private:
 
    // Сырые сообщения
    QMap<sbas::MESSAGE_TYPE, QVector<std::shared_ptr<sbas::MSG> > > parsed_;
-   QMap<sbas::MESSAGE_TYPE, QVector<std::shared_ptr<sbas::MSG> > > parsedMessages_;
    sbas::SbasParser parser_;
 
    // Индексы

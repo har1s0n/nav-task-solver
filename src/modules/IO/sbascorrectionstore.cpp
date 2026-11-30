@@ -23,7 +23,6 @@ int extractLtIod(const T& s) {
 
 bool SBASCorrectionStore::load(SourceType type, const QString& path) {
    parsed_.clear();
-   parsedMessages_.clear();
    bool ok = false;
 
    switch (type) {
@@ -32,7 +31,6 @@ bool SBASCorrectionStore::load(SourceType type, const QString& path) {
    }
 
    if (ok) {
-      parsed_ = parsedMessages_;
       buildCorrectionIndex();
    }
    return ok;
@@ -73,7 +71,7 @@ bool SBASCorrectionStore::loadHex(const QString& path) {
 
       if ((result.msgStatus == sbas::PARSE_STATUS::OK) && result.msg) {
          result.msg->recvTime = recvTime;
-         parsedMessages_[result.msg->getTypeMsg()].append(result.msg);
+         parsed_[result.msg->getTypeMsg()].append(result.msg);
          ++parsed;
       }
    }
@@ -114,7 +112,7 @@ bool SBASCorrectionStore::loadCsv(const QString& path) {
 
       if ((result.msgStatus == sbas::PARSE_STATUS::OK) && result.msg) {
          result.msg->recvTime = recvTime;
-         parsedMessages_[result.msg->getTypeMsg()].append(result.msg);
+         parsed_[result.msg->getTypeMsg()].append(result.msg);
          ++parsed;
       }
    }
