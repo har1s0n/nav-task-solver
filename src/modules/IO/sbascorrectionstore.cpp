@@ -177,6 +177,34 @@ const PrnMaskInterval*SBASCorrectionStore::activePrnMask(const QDateTime& t) con
    return nullptr;
 }
 
+namespace {
+// Запись согласована с активной маской PRN: IODP записи равен IODP маски (ИКД СДКМ ред. 2.0, Г.6.2.2).
+// Без маски проверка не действует; запись с неизвестным IODP (< 0) принимается — [ТП], источника нет
+bool iodpMatchesMask(int entryIodp, const std::optional<int>& maskIodp) {
+   return !maskIodp || (entryIodp < 0) || (entryIodp == *maskIodp);
+}
+
+// Запись действует в момент t: t ∈ [start, end) и согласована с маской
+template<typename Entry>
+bool appliesAt(const Entry& e, const QDateTime& t, const std::optional<int>& maskIodp) {
+   return (t >= e.start) && (t < e.end) && iodpMatchesMask(e.iodp, maskIodp);
+}
+
+// Самая свежая (последняя в векторе) действующая запись, которую принимает accept; nullptr — такой нет
+template<typename Entry, typename Accept>
+const Entry* latestApplicable(const QVector<Entry>&       vec,
+                              const QDateTime&            t,
+                              const std::optional<int>&   maskIodp,
+                              Accept                      accept) {
+   for (auto rit = vec.crbegin(); rit != vec.crend(); ++rit) {
+      if (appliesAt(*rit, t, maskIodp) && accept(*rit)) {
+         return &(*rit);
+      }
+   }
+   return nullptr;
+}
+} // namespace
+
 const FastEntry*SBASCorrectionStore::selectedFastEntry(const Satellite& sat, const QDateTime& t) const {
    const auto maskIodp = activePrnMaskIodp(t);
 
@@ -268,21 +296,7 @@ const LongTermCorrectionEntry*SBASCorrectionStore::selectedLongTermEntry(const S
       return nullptr;
    }
 
-   for (auto rit = it.value().crbegin(); rit != it.value().crend(); ++rit) {
-      const auto& e = *rit;
-
-      if (!((t >= e.start) && (t < e.end))) {
-         continue;
-      }
-
-      if (maskIodp && (e.iodp >= 0) && (e.iodp != *maskIodp)) {
-         continue;
-      }
-
-      return &e;
-   }
-
-   return nullptr;
+   return latestApplicable(it.value(), t, maskIodp, [](const LongTermCorrectionEntry&) { return true; });
 }
 
 void SBASCorrectionStore::buildTimelines() {
@@ -1456,15 +1470,9 @@ QVector<LongTermCorrectionEntry> SBASCorrectionStore::getAllActiveLongTermCorrec
    }
 
    for (const auto& e : it.value()) {
-      if (!((t >= e.start) && (t < e.end))) {
-         continue;
+      if (appliesAt(e, t, maskIodp)) {
+         result.append(e);
       }
-
-      if (maskIodp && (e.iodp >= 0) && (e.iodp != *maskIodp)) {
-         continue;
-      }
-
-      result.append(e);
    }
 
    return result;
