@@ -214,25 +214,14 @@ const FastEntry*SBASCorrectionStore::selectedFastEntry(const Satellite& sat, con
       return nullptr;
    }
 
-   for (auto rit = it.value().crbegin(); rit != it.value().crend(); ++rit) {
-      const auto& e = *rit;
+   const auto* e = latestApplicable(it.value(), t, maskIodp, [](const FastEntry&) { return true; });
 
-      if (!((t >= e.start) && (t < e.end))) {
-         continue;
-      }
-
-      if (maskIodp && (e.iodp >= 0) && (e.iodp != *maskIodp)) {
-         continue;
-      }
-
-      if (e.doNotUse || !qIsFinite(e.prc_m)) {
-         return nullptr;
-      }
-
-      return &e;
+   // Самая свежая действующая запись непригодна — поправки нет, к более старой не переходим
+   if (!e || e->doNotUse || !qIsFinite(e->prc_m)) {
+      return nullptr;
    }
 
-   return nullptr;
+   return e;
 }
 
 const UdreEntry*SBASCorrectionStore::selectedUdreEntry(const Satellite& sat,
@@ -951,7 +940,7 @@ std::optional<io::FastPair> SBASCorrectionStore::fastCurrentPrevious(const Satel
          continue;
       }
 
-      if (maskIodp && (e.iodp >= 0) && (e.iodp != *maskIodp)) {
+      if (!iodpMatchesMask(e.iodp, maskIodp)) {
          continue;
       }
 
