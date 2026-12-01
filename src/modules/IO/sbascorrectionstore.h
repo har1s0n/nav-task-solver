@@ -197,6 +197,11 @@ private:
 
    void buildTimelines();
 
+   // Части buildTimelines (срез Р6) — вызываются только из неё
+   QDateTime latestRecvTime() const;
+   void      buildNetworkOffsets(const QDateTime& maxRecv);
+   void      buildPrnMasks(const QDateTime& maxRecv);
+
    bool loadHex(const QString& path);
    bool loadCsv(const QString& path);
 

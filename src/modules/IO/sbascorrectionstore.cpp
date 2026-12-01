@@ -301,80 +301,10 @@ void SBASCorrectionStore::buildTimelines() {
       });
    }
 
-   QDateTime maxRecv;
+   const QDateTime maxRecv = latestRecvTime();
 
-   for (auto it = parsed_.begin(); it != parsed_.end(); ++it) {
-      for (const auto& msg : it.value()) {
-         if (!msg) {
-            continue;
-         }
-
-         if (!maxRecv.isValid() || (msg->recvTime > maxRecv)) {
-            maxRecv = msg->recvTime;
-         }
-      }
-   }
-
-   // --------- NETWORK OFFSET / TIME OFFSET (type 12) ---------
-   const auto netMsgs = parsed_.value(MESSAGE_TYPE::NETWORK_OFFSET);
-
-   for (int i = 0; i < netMsgs.size(); ++i) {
-      auto m = std::dynamic_pointer_cast<MSG_NETWORK_OFFSET> (netMsgs[i]);
-
-      if (!m) {
-         continue;
-      }
-
-      TimeOffsetInterval iv;
-      iv.start = m->recvTime;
-      iv.end   = (i + 1 < netMsgs.size() && netMsgs[i + 1])
-                     ? netMsgs[i + 1]->recvTime
-                     : (maxRecv.isValid()
-                            ? maxRecv.addSecs(1)
-                            : m->recvTime.addSecs(1));
-      iv.rawDeltaAGlonass_s = m->deltaAGlonassCandidate_s;
-
-      gpsGloOffsets_.push_back(iv);
-   }
-
-   // --------- PRN MASK (1) ---------
-   const auto prnMsgs = parsed_.value(MESSAGE_TYPE::PRN_MASK);
-
-   for (int i = 0; i < prnMsgs.size(); ++i) {
-      auto m = std::dynamic_pointer_cast<MSG_PRN_MASK> (prnMsgs[i]);
-
-      if (!m) {
-         continue;
-      }
-      PrnMaskInterval iv;
-      iv.start = m->recvTime;
-      iv.end   = (i + 1 < prnMsgs.size() &&
-                  prnMsgs[i + 1]) ? prnMsgs[i + 1]->recvTime
-                     : (maxRecv.isValid() ? maxRecv.addSecs(kPrnMaskHoldSeconds)
-                                          : m->recvTime.addSecs(kPrnMaskHoldSeconds));
-      iv.iodp              = m->iodp;
-      iv.activePspsOrdered = m->activePsps;
-
-      int N = qMin(m->activePsps.size(), m->satelites.size());
-
-      for (int k = 0; k < N; ++k) {
-         SatelliteSystem::TYPE sys = SatelliteSystem::TYPE::UNKNOWN;
-
-         switch (m->satelites[k].systemSat) {
-           case PURPOSE_SYSTEM::GPS:          sys = SatelliteSystem::TYPE::GPS; break;
-           case PURPOSE_SYSTEM::GLONASS:      sys = SatelliteSystem::TYPE::GLONASS; break;
-           case PURPOSE_SYSTEM::GEO_WAAS_PRN: sys = SatelliteSystem::TYPE::SBAS; break;
-           default: break;
-         }
-
-         iv.mapLocalIdxToSat.insert(
-            m->activePsps[k],
-            Satellite(m->satelites[k].satId, sys)
-            );
-      }
-
-      prnMasks_.push_back(std::move(iv));
-   }
+   buildNetworkOffsets(maxRecv);
+   buildPrnMasks(maxRecv);
 
 
    // --------- FAST / MIXED (2..5, 24) ---------
@@ -801,6 +731,92 @@ void SBASCorrectionStore::buildTimelines() {
    }),
       ionoObs_.end()
       );
+}
+
+// Время приёма последнего сообщения набора — по нему ограничены окна последних записей масок
+// (MT1, MT18) и смещений (MT12)
+QDateTime SBASCorrectionStore::latestRecvTime() const {
+   QDateTime maxRecv;
+
+   for (auto it = parsed_.begin(); it != parsed_.end(); ++it) {
+      for (const auto& msg : it.value()) {
+         if (!msg) {
+            continue;
+         }
+
+         if (!maxRecv.isValid() || (msg->recvTime > maxRecv)) {
+            maxRecv = msg->recvTime;
+         }
+      }
+   }
+   return maxRecv;
+}
+
+// MT12 → gpsGloOffsets_: запись действует до приёма следующего MT12; последняя — до последнего
+// сообщения набора + 1 с ([ТП], источника нет)
+void SBASCorrectionStore::buildNetworkOffsets(const QDateTime& maxRecv) {
+   const auto netMsgs = parsed_.value(MESSAGE_TYPE::NETWORK_OFFSET);
+
+   for (int i = 0; i < netMsgs.size(); ++i) {
+      auto m = std::dynamic_pointer_cast<MSG_NETWORK_OFFSET> (netMsgs[i]);
+
+      if (!m) {
+         continue;
+      }
+
+      TimeOffsetInterval iv;
+      iv.start = m->recvTime;
+      iv.end   = (i + 1 < netMsgs.size() && netMsgs[i + 1])
+                     ? netMsgs[i + 1]->recvTime
+                     : (maxRecv.isValid()
+                            ? maxRecv.addSecs(1)
+                            : m->recvTime.addSecs(1));
+      iv.rawDeltaAGlonass_s = m->deltaAGlonassCandidate_s;
+
+      gpsGloOffsets_.push_back(iv);
+   }
+}
+
+// MT1 → prnMasks_: маска действует до приёма следующей; последняя — kPrnMaskHoldSeconds после
+// последнего сообщения набора ([ТП], источника нет)
+void SBASCorrectionStore::buildPrnMasks(const QDateTime& maxRecv) {
+   const auto prnMsgs = parsed_.value(MESSAGE_TYPE::PRN_MASK);
+
+   for (int i = 0; i < prnMsgs.size(); ++i) {
+      auto m = std::dynamic_pointer_cast<MSG_PRN_MASK> (prnMsgs[i]);
+
+      if (!m) {
+         continue;
+      }
+      PrnMaskInterval iv;
+      iv.start = m->recvTime;
+      iv.end   = (i + 1 < prnMsgs.size() &&
+                  prnMsgs[i + 1]) ? prnMsgs[i + 1]->recvTime
+                     : (maxRecv.isValid() ? maxRecv.addSecs(kPrnMaskHoldSeconds)
+                                          : m->recvTime.addSecs(kPrnMaskHoldSeconds));
+      iv.iodp              = m->iodp;
+      iv.activePspsOrdered = m->activePsps;
+
+      int N = qMin(m->activePsps.size(), m->satelites.size());
+
+      for (int k = 0; k < N; ++k) {
+         SatelliteSystem::TYPE sys = SatelliteSystem::TYPE::UNKNOWN;
+
+         switch (m->satelites[k].systemSat) {
+           case PURPOSE_SYSTEM::GPS:          sys = SatelliteSystem::TYPE::GPS; break;
+           case PURPOSE_SYSTEM::GLONASS:      sys = SatelliteSystem::TYPE::GLONASS; break;
+           case PURPOSE_SYSTEM::GEO_WAAS_PRN: sys = SatelliteSystem::TYPE::SBAS; break;
+           default: break;
+         }
+
+         iv.mapLocalIdxToSat.insert(
+            m->activePsps[k],
+            Satellite(m->satelites[k].satId, sys)
+            );
+      }
+
+      prnMasks_.push_back(std::move(iv));
+   }
 }
 
 // ---------------- Getters ----------------
