@@ -201,6 +201,9 @@ private:
    QDateTime latestRecvTime() const;
    void      buildNetworkOffsets(const QDateTime& maxRecv);
    void      buildPrnMasks(const QDateTime& maxRecv);
+   void      ingestFastAndUdre();
+   void      ingestIntegrity();
+   void      ingestDegradation();
 
    bool loadHex(const QString& path);
    bool loadCsv(const QString& path);

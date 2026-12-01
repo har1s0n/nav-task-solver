@@ -305,148 +305,9 @@ void SBASCorrectionStore::buildTimelines() {
 
    buildNetworkOffsets(maxRecv);
    buildPrnMasks(maxRecv);
-
-
-   // --------- FAST / MIXED (2..5, 24) ---------
-   auto ingestFast = [&](MESSAGE_TYPE ty) {
-                        for (const auto& r : parsed_.value(ty)) {
-                           auto m = std::dynamic_pointer_cast<MSG_FAST_CORRECTIONS> (r);
-
-                           if (!m) {
-                              continue;
-                           }
-
-                           for (const auto& s : m->satelites) {
-                              if (auto sat = resolveByMaskNumber((int)s.satNum, m->recvTime)) {
-                                 fast_[*sat].push_back({
-                  m->recvTime,
-                  m->recvTime.addSecs(kFastTimeoutSeconds),
-                  m->recvTime,
-                  m->iodf,
-                  m->iodp,
-                  s.doNotUse ? qQNaN() : s.fc,
-                  s.doNotUse,
-                  ty
-               });
-
-                                 udre_[*sat].push_back({
-                  m->recvTime,
-                  m->recvTime.addSecs(kUdreTimeoutSeconds),
-                  m->recvTime,
-                  s.UDREI,
-                  s.doNotUse ? qInf() : s.UDREI_meters,
-                  s.doNotUse ? qInf() : s.sigma_UDREI,
-                  m->iodf,
-                  m->iodp,
-                  s.doNotUse,
-                  ty
-               });
-                              }
-                           }
-                        }
-                     };
-
-   ingestFast(MESSAGE_TYPE::FAST_CORRECTIONS_1);
-   ingestFast(MESSAGE_TYPE::FAST_CORRECTIONS_2);
-   ingestFast(MESSAGE_TYPE::FAST_CORRECTIONS_3);
-   ingestFast(MESSAGE_TYPE::FAST_CORRECTIONS_4);
-
-   for (const auto& r : parsed_.value(MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR)) {
-      auto m = std::dynamic_pointer_cast<MSG_MIXED_CORRECTIONS_SATELLITE_ERROR> (r);
-
-      if (!m) {
-         continue;
-      }
-
-      for (const auto& s : m->fast_correction.satelites) {
-         if (auto sat = resolveByMaskNumber((int)s.satNum, m->recvTime)) {
-            fast_[*sat].push_back({
-               m->recvTime,
-               m->recvTime.addSecs(kFastTimeoutSeconds),
-               m->recvTime,
-               m->fast_correction.iodf,
-               m->fast_correction.iodp,
-               s.doNotUse ? qQNaN() : s.fc,
-               s.doNotUse,
-               MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR
-            });
-
-            udre_[*sat].push_back({
-               m->recvTime,
-               m->recvTime.addSecs(kUdreTimeoutSeconds),
-               m->recvTime,
-               s.UDREI,
-               s.doNotUse ? qInf() : s.UDREI_meters,
-               s.doNotUse ? qInf() : s.sigma_UDREI,
-               m->fast_correction.iodf,
-               m->fast_correction.iodp,
-               s.doNotUse,
-               MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR
-            });
-         }
-      }
-   }
-
-   // --------- INTEGRITY (6) ---------
-   for (const auto& r : parsed_.value(MESSAGE_TYPE::INTEGRITY_INFORMATION)) {
-      auto m = std::dynamic_pointer_cast<MSG_INTEGRITY_INFORMATION> (r);
-
-      if (!m) {
-         continue;
-      }
-
-      for (const auto& s : m->satelites) {
-         if (auto sat = resolveByMaskNumber((int)s.satNum, m->recvTime)) {
-            udre_[*sat].push_back({
-               m->recvTime,
-               m->recvTime.addSecs(kUdreTimeoutSeconds),
-               m->recvTime,
-               s.UDREI,
-               s.doNotUse ? qInf() : s.UDREI_meters,
-               s.doNotUse ? qInf() : s.sigma_UDREI,
-               -1,
-               -1,
-               s.doNotUse,
-               MESSAGE_TYPE::INTEGRITY_INFORMATION
-            });
-         }
-      }
-   }
-
-   // --------- DEG (7) ---------
-   for (const auto& r : parsed_.value(MESSAGE_TYPE::FAST_CORRECTION_DEGRADATION_FACTOR)) {
-      auto m = std::dynamic_pointer_cast<MSG_FAST_CORRECTION_DEGRADATION_FACTOR> (r);
-
-      if (!m) {
-         continue;
-      }
-
-      for (const auto& s : m->satelites) {
-         if (auto sat = resolveByMaskNumber((int)s.satNum, m->recvTime); sat && !s.doNotUse) {
-            degr_[*sat].push_back({
-               m->recvTime,
-               m->recvTime.addSecs(kDegrTimeoutSeconds),
-               s.a,
-               s.updateInterval,
-               m->tl
-            });
-         }
-      }
-   }
-
-   // --------- DEG (10): RSS_UDRE ---------
-   // Срок действия параметров деградации типа 10 — 360 с (ИКД СДКМ ред. 2.0, табл. Г.2)
-   constexpr int kDegrParamsTimeoutSeconds = 360;
-
-   for (const auto& r : parsed_.value(MESSAGE_TYPE::DEGRADATION_PARAMETERS)) {
-      auto m = std::dynamic_pointer_cast<MSG_DEGRADATION_PARAMETERS> (r);
-
-      if (!m) {
-         continue;
-      }
-
-      rssUdre_.push_back({ m->recvTime, m->recvTime.addSecs(kDegrParamsTimeoutSeconds), m->RSS_udre == 1u });
-   }
+   ingestFastAndUdre();
+   ingestIntegrity();
+   ingestDegradation();
 
    // --------- LONG-TERM (24, 25) ---------
    for (const auto& r : parsed_.value(MESSAGE_TYPE::LONG_TERM_SATELLITE_ERROR_CORRECTIONS)) {
@@ -816,6 +677,154 @@ void SBASCorrectionStore::buildPrnMasks(const QDateTime& maxRecv) {
       }
 
       prnMasks_.push_back(std::move(iv));
+   }
+}
+
+// MT2–5 и быстрая часть MT24 → fast_ (PRC) и udre_ (UDREI). Сроки kFastTimeoutSeconds (18 с) и
+// kUdreTimeoutSeconds (600 с) — [ТП], источника нет; по ИКД (табл. Г.2, Г.3) сроки иные — задача 9 (б)
+void SBASCorrectionStore::ingestFastAndUdre() {
+   auto ingestFast = [&](MESSAGE_TYPE ty) {
+                        for (const auto& r : parsed_.value(ty)) {
+                           auto m = std::dynamic_pointer_cast<MSG_FAST_CORRECTIONS> (r);
+
+                           if (!m) {
+                              continue;
+                           }
+
+                           for (const auto& s : m->satelites) {
+                              if (auto sat = resolveByMaskNumber((int)s.satNum, m->recvTime)) {
+                                 fast_[*sat].push_back({
+                  m->recvTime,
+                  m->recvTime.addSecs(kFastTimeoutSeconds),
+                  m->recvTime,
+                  m->iodf,
+                  m->iodp,
+                  s.doNotUse ? qQNaN() : s.fc,
+                  s.doNotUse,
+                  ty
+               });
+
+                                 udre_[*sat].push_back({
+                  m->recvTime,
+                  m->recvTime.addSecs(kUdreTimeoutSeconds),
+                  m->recvTime,
+                  s.UDREI,
+                  s.doNotUse ? qInf() : s.UDREI_meters,
+                  s.doNotUse ? qInf() : s.sigma_UDREI,
+                  m->iodf,
+                  m->iodp,
+                  s.doNotUse,
+                  ty
+               });
+                              }
+                           }
+                        }
+                     };
+
+   ingestFast(MESSAGE_TYPE::FAST_CORRECTIONS_1);
+   ingestFast(MESSAGE_TYPE::FAST_CORRECTIONS_2);
+   ingestFast(MESSAGE_TYPE::FAST_CORRECTIONS_3);
+   ingestFast(MESSAGE_TYPE::FAST_CORRECTIONS_4);
+
+   for (const auto& r : parsed_.value(MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR)) {
+      auto m = std::dynamic_pointer_cast<MSG_MIXED_CORRECTIONS_SATELLITE_ERROR> (r);
+
+      if (!m) {
+         continue;
+      }
+
+      for (const auto& s : m->fast_correction.satelites) {
+         if (auto sat = resolveByMaskNumber((int)s.satNum, m->recvTime)) {
+            fast_[*sat].push_back({
+               m->recvTime,
+               m->recvTime.addSecs(kFastTimeoutSeconds),
+               m->recvTime,
+               m->fast_correction.iodf,
+               m->fast_correction.iodp,
+               s.doNotUse ? qQNaN() : s.fc,
+               s.doNotUse,
+               MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR
+            });
+
+            udre_[*sat].push_back({
+               m->recvTime,
+               m->recvTime.addSecs(kUdreTimeoutSeconds),
+               m->recvTime,
+               s.UDREI,
+               s.doNotUse ? qInf() : s.UDREI_meters,
+               s.doNotUse ? qInf() : s.sigma_UDREI,
+               m->fast_correction.iodf,
+               m->fast_correction.iodp,
+               s.doNotUse,
+               MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR
+            });
+         }
+      }
+   }
+}
+
+// MT6 → udre_ (UDREI без привязки к IODF). Срок kUdreTimeoutSeconds (600 с) — [ТП], см. задачу 9 (б)
+void SBASCorrectionStore::ingestIntegrity() {
+   for (const auto& r : parsed_.value(MESSAGE_TYPE::INTEGRITY_INFORMATION)) {
+      auto m = std::dynamic_pointer_cast<MSG_INTEGRITY_INFORMATION> (r);
+
+      if (!m) {
+         continue;
+      }
+
+      for (const auto& s : m->satelites) {
+         if (auto sat = resolveByMaskNumber((int)s.satNum, m->recvTime)) {
+            udre_[*sat].push_back({
+               m->recvTime,
+               m->recvTime.addSecs(kUdreTimeoutSeconds),
+               m->recvTime,
+               s.UDREI,
+               s.doNotUse ? qInf() : s.UDREI_meters,
+               s.doNotUse ? qInf() : s.sigma_UDREI,
+               -1,
+               -1,
+               s.doNotUse,
+               MESSAGE_TYPE::INTEGRITY_INFORMATION
+            });
+         }
+      }
+   }
+}
+
+// MT7 → degr_ (a_i, t_lat), MT10 → rssUdre_. Срок MT7 kDegrTimeoutSeconds (600 с) — [ТП], см. задачу 9 (б)
+void SBASCorrectionStore::ingestDegradation() {
+   for (const auto& r : parsed_.value(MESSAGE_TYPE::FAST_CORRECTION_DEGRADATION_FACTOR)) {
+      auto m = std::dynamic_pointer_cast<MSG_FAST_CORRECTION_DEGRADATION_FACTOR> (r);
+
+      if (!m) {
+         continue;
+      }
+
+      for (const auto& s : m->satelites) {
+         if (auto sat = resolveByMaskNumber((int)s.satNum, m->recvTime); sat && !s.doNotUse) {
+            degr_[*sat].push_back({
+               m->recvTime,
+               m->recvTime.addSecs(kDegrTimeoutSeconds),
+               s.a,
+               s.updateInterval,
+               m->tl
+            });
+         }
+      }
+   }
+
+   // --------- DEG (10): RSS_UDRE ---------
+   // Срок действия параметров деградации типа 10 — 360 с (ИКД СДКМ ред. 2.0, табл. Г.2)
+   constexpr int kDegrParamsTimeoutSeconds = 360;
+
+   for (const auto& r : parsed_.value(MESSAGE_TYPE::DEGRADATION_PARAMETERS)) {
+      auto m = std::dynamic_pointer_cast<MSG_DEGRADATION_PARAMETERS> (r);
+
+      if (!m) {
+         continue;
+      }
+
+      rssUdre_.push_back({ m->recvTime, m->recvTime.addSecs(kDegrParamsTimeoutSeconds), m->RSS_udre == 1u });
    }
 }
 
