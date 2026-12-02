@@ -220,6 +220,87 @@ bool ionoObsLess(const IonoObs& a, const IonoObs& b) {
    }
    return a.start < b.start;
 }
+
+// FastEntry записи MT2–5 или быстрой части MT24: окно [recvTime, recvTime + kFastTimeoutSeconds), при
+// «Не использовать» PRC — NaN. Срок kFastTimeoutSeconds (18 с) — [ТП], источника нет; по ИКД
+// (табл. Г.2, Г.3) срок иной — задача 9 (б)
+FastEntry makeFastEntry(const QDateTime& recvTime, int iodf, int iodp, double fc, bool doNotUse,
+                        sbas::MESSAGE_TYPE source) {
+   FastEntry e;
+
+   e.start    = recvTime;
+   e.end      = recvTime.addSecs(kFastTimeoutSeconds);
+   e.recvTime = recvTime;
+   e.iodf     = iodf;
+   e.iodp     = iodp;
+   e.prc_m    = doNotUse ? qQNaN() : fc;
+   e.doNotUse = doNotUse;
+   e.source   = source;
+   return e;
+}
+
+// UdreEntry записи MT2–5, MT24 или MT6: окно [recvTime, recvTime + kUdreTimeoutSeconds), при «Не
+// использовать» σ²_UDRE — +∞. Срок kUdreTimeoutSeconds (600 с) — [ТП], источника нет; по ИКД
+// (табл. Г.2) срок иной — задача 9 (б)
+UdreEntry makeUdreEntry(const QDateTime& recvTime, double sigmaUdre_m2, int iodf, int iodp, bool doNotUse,
+                        sbas::MESSAGE_TYPE source) {
+   UdreEntry e;
+
+   e.start    = recvTime;
+   e.end      = recvTime.addSecs(kUdreTimeoutSeconds);
+   e.recvTime = recvTime;
+   e.sigma_m2 = doNotUse ? qInf() : sigmaUdre_m2;
+   e.iodf     = iodf;
+   e.iodp     = iodp;
+   e.doNotUse = doNotUse;
+   e.source   = source;
+   return e;
+}
+
+// Долговременная поправка со скоростью (code 1; MT25, MT24): окно [recvTime, recvTime +
+// kLongTermTimeoutSeconds), срок 360 с — ИКД СДКМ ред. 2.0, табл. Г.2
+LongTermCorrectionEntry makeLongTermEntry(const QDateTime& recvTime, int iod, int iodp, int t0,
+                                          const COORD_XYZ& deltaPos, const COORD_XYZ& deltaVel,
+                                          double deltaAf0, double deltaAf1,
+                                          LongTermCorrectionEntry::Source source) {
+   LongTermCorrectionEntry e;
+
+   e.recvTime    = recvTime;
+   e.start       = recvTime;
+   e.end         = recvTime.addSecs(kLongTermTimeoutSeconds);
+   e.iod         = iod;
+   e.iodp        = iodp;
+   e.t0          = t0;
+   e.deltaPos    = deltaPos;
+   e.deltaVel    = deltaVel;
+   e.hasVelocity = true;
+   e.deltaAf0    = deltaAf0;
+   e.deltaAf1    = deltaAf1;
+   e.source      = source;
+   return e;
+}
+
+// Долговременная поправка без скорости (code 0; MT25, MT24): t0 — секунда суток приёма, скорость и
+// δa_f1 — 0; окно — как у makeLongTermEntry
+LongTermCorrectionEntry makeLongTermEntryNoVelocity(const QDateTime& recvTime, int iod, int iodp,
+                                                    const COORD_XYZ& deltaPos, double deltaAf0,
+                                                    LongTermCorrectionEntry::Source source) {
+   LongTermCorrectionEntry e;
+
+   e.recvTime    = recvTime;
+   e.start       = recvTime;
+   e.end         = recvTime.addSecs(kLongTermTimeoutSeconds);
+   e.iod         = iod;
+   e.iodp        = iodp;
+   e.t0          = QTime(0, 0).secsTo(recvTime.time());
+   e.deltaPos    = deltaPos;
+   e.deltaVel    = { 0, 0, 0 };
+   e.hasVelocity = false;
+   e.deltaAf0    = deltaAf0;
+   e.deltaAf1    = 0.0;
+   e.source      = source;
+   return e;
+}
 } // namespace
 
 const FastEntry*SBASCorrectionStore::selectedFastEntry(const Satellite& sat, const QDateTime& t) const {
@@ -401,8 +482,7 @@ void SBASCorrectionStore::buildPrnMasks(const QDateTime& maxRecv) {
    }
 }
 
-// MT2–5 и быстрая часть MT24 → fast_ (PRC) и udre_ (UDREI). Сроки kFastTimeoutSeconds (18 с) и
-// kUdreTimeoutSeconds (600 с) — [ТП], источника нет; по ИКД (табл. Г.2, Г.3) сроки иные — задача 9 (б)
+// MT2–5 и быстрая часть MT24 → fast_ (PRC) и udre_ (UDREI); окна и сроки — makeFastEntry, makeUdreEntry
 void SBASCorrectionStore::ingestFastAndUdre() {
    auto ingestFast = [&](MESSAGE_TYPE ty) {
                         for (const auto& r : parsed_.value(ty)) {
@@ -414,27 +494,23 @@ void SBASCorrectionStore::ingestFastAndUdre() {
 
                            for (const auto& s : m->satelites) {
                               if (auto sat = resolveByMaskNumber((int)s.satNum, m->recvTime)) {
-                                 fast_[*sat].push_back({
-                  m->recvTime,
-                  m->recvTime.addSecs(kFastTimeoutSeconds),
+                                 fast_[*sat].push_back(makeFastEntry(
                   m->recvTime,
                   m->iodf,
                   m->iodp,
-                  s.doNotUse ? qQNaN() : s.fc,
+                  s.fc,
                   s.doNotUse,
                   ty
-               });
+               ));
 
-                                 udre_[*sat].push_back({
+                                 udre_[*sat].push_back(makeUdreEntry(
                   m->recvTime,
-                  m->recvTime.addSecs(kUdreTimeoutSeconds),
-                  m->recvTime,
-                  s.doNotUse ? qInf() : s.sigma_UDREI,
+                  s.sigma_UDREI,
                   m->iodf,
                   m->iodp,
                   s.doNotUse,
                   ty
-               });
+               ));
                               }
                            }
                         }
@@ -454,33 +530,29 @@ void SBASCorrectionStore::ingestFastAndUdre() {
 
       for (const auto& s : m->fast_correction.satelites) {
          if (auto sat = resolveByMaskNumber((int)s.satNum, m->recvTime)) {
-            fast_[*sat].push_back({
-               m->recvTime,
-               m->recvTime.addSecs(kFastTimeoutSeconds),
+            fast_[*sat].push_back(makeFastEntry(
                m->recvTime,
                m->fast_correction.iodf,
                m->fast_correction.iodp,
-               s.doNotUse ? qQNaN() : s.fc,
+               s.fc,
                s.doNotUse,
                MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR
-            });
+            ));
 
-            udre_[*sat].push_back({
+            udre_[*sat].push_back(makeUdreEntry(
                m->recvTime,
-               m->recvTime.addSecs(kUdreTimeoutSeconds),
-               m->recvTime,
-               s.doNotUse ? qInf() : s.sigma_UDREI,
+               s.sigma_UDREI,
                m->fast_correction.iodf,
                m->fast_correction.iodp,
                s.doNotUse,
                MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR
-            });
+            ));
          }
       }
    }
 }
 
-// MT6 → udre_ (UDREI без привязки к IODF). Срок kUdreTimeoutSeconds (600 с) — [ТП], см. задачу 9 (б)
+// MT6 → udre_ (UDREI без привязки к IODF); окно и срок — makeUdreEntry
 void SBASCorrectionStore::ingestIntegrity() {
    for (const auto& r : parsed_.value(MESSAGE_TYPE::INTEGRITY_INFORMATION)) {
       auto m = std::dynamic_pointer_cast<MSG_INTEGRITY_INFORMATION> (r);
@@ -491,16 +563,14 @@ void SBASCorrectionStore::ingestIntegrity() {
 
       for (const auto& s : m->satelites) {
          if (auto sat = resolveByMaskNumber((int)s.satNum, m->recvTime)) {
-            udre_[*sat].push_back({
+            udre_[*sat].push_back(makeUdreEntry(
                m->recvTime,
-               m->recvTime.addSecs(kUdreTimeoutSeconds),
-               m->recvTime,
-               s.doNotUse ? qInf() : s.sigma_UDREI,
+               s.sigma_UDREI,
                -1,
                -1,
                s.doNotUse,
                MESSAGE_TYPE::INTEGRITY_INFORMATION
-            });
+            ));
          }
       }
    }
@@ -542,8 +612,8 @@ void SBASCorrectionStore::ingestDegradation() {
    }
 }
 
-// MT25 (code 1 и code 0) и долговременная часть MT24 (VELOCITY_CODE_1 и _0) → longTermBySat_.
-// Срок записи kLongTermTimeoutSeconds (360 с) — [ТП], ссылки на документ в коде нет
+// MT25 (code 1 и code 0) и долговременная часть MT24 (VELOCITY_CODE_1 и _0) → longTermBySat_;
+// окна и сроки — makeLongTermEntry, makeLongTermEntryNoVelocity
 void SBASCorrectionStore::ingestLongTerm() {
    for (const auto& r : parsed_.value(MESSAGE_TYPE::LONG_TERM_SATELLITE_ERROR_CORRECTIONS)) {
       auto m = std::dynamic_pointer_cast<MSG_LONG_TERM_SATELLITE_ERROR_CORRECTIONS> (r);
@@ -554,39 +624,30 @@ void SBASCorrectionStore::ingestLongTerm() {
 
       for (const auto& s : m->satellites_code_1) {
          if (auto sat = resolveByMaskNumber(s.prn, m->recvTime)) {
-            longTermBySat_[*sat].push_back({
+            longTermBySat_[*sat].push_back(makeLongTermEntry(
                m->recvTime,
-               m->recvTime,
-               m->recvTime.addSecs(kLongTermTimeoutSeconds),
                s.iode,
                s.iodp,
                s.t0,
                { s.deltaEcef.x, s.deltaEcef.y, s.deltaEcef.z },
                { s.deltaRoc.x,  s.deltaRoc.y,  s.deltaRoc.z  },
-               true,
                s.delta_a_f0,
                s.delta_a_f1,
                LongTermCorrectionEntry::Source::From25
-            });
+            ));
          }
       }
 
       for (const auto& s : m->satellites_code_0) {
          if (auto sat = resolveByMaskNumber(s.prn, m->recvTime)) {
-            longTermBySat_[*sat].push_back({
+            longTermBySat_[*sat].push_back(makeLongTermEntryNoVelocity(
                m->recvTime,
-               m->recvTime,
-               m->recvTime.addSecs(kLongTermTimeoutSeconds),
                s.iode,
                s.iodp,
-               QTime(0, 0).secsTo(m->recvTime.time()),
                { s.deltaEcef.x, s.deltaEcef.y, s.deltaEcef.z },
-               { 0, 0, 0 },
-               false,
                s.delta_a_f0,
-               0.0,
                LongTermCorrectionEntry::Source::From25
-            });
+            ));
          }
       }
    }
@@ -601,37 +662,28 @@ void SBASCorrectionStore::ingestLongTerm() {
       for (const auto& basePtr : m->satellites) {
          if (auto c1 = std::dynamic_pointer_cast<VELOCITY_CODE_1> (basePtr)) {
             if (auto sat = resolveByMaskNumber(c1->prn, m->recvTime)) {
-               longTermBySat_[*sat].push_back({
+               longTermBySat_[*sat].push_back(makeLongTermEntry(
                   m->recvTime,
-                  m->recvTime,
-                  m->recvTime.addSecs(kLongTermTimeoutSeconds),
                   c1->iode,
                   m->iodp,
                   c1->t0,
                   { c1->deltaEcef.x, c1->deltaEcef.y, c1->deltaEcef.z },
                   { c1->deltaRoc.x,  c1->deltaRoc.y,  c1->deltaRoc.z  },
-                  true,
                   c1->delta_a_f0,
                   c1->delta_a_f1,
                   LongTermCorrectionEntry::Source::From24
-               });
+               ));
             }
          } else if (auto c0 = std::dynamic_pointer_cast<VELOCITY_CODE_0> (basePtr)) {
             if (auto sat = resolveByMaskNumber(c0->prn, m->recvTime)) {
-               longTermBySat_[*sat].push_back({
+               longTermBySat_[*sat].push_back(makeLongTermEntryNoVelocity(
                   m->recvTime,
-                  m->recvTime,
-                  m->recvTime.addSecs(kLongTermTimeoutSeconds),
                   extractLtIod(*c0),
                   m->iodp,
-                  QTime(0, 0).secsTo(m->recvTime.time()),
                   { c0->deltaEcef.x, c0->deltaEcef.y, c0->deltaEcef.z },
-                  { 0, 0, 0 },
-                  false,
                   c0->delta_a_f0,
-                  0.0,
                   LongTermCorrectionEntry::Source::From24
-               });
+               ));
             }
          }
       }
