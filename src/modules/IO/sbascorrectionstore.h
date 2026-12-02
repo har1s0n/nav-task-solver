@@ -204,6 +204,8 @@ private:
    void      ingestFastAndUdre();
    void      ingestIntegrity();
    void      ingestDegradation();
+   void      ingestLongTerm();
+   void      normalizeTimelines();
 
    bool loadHex(const QString& path);
    bool loadCsv(const QString& path);

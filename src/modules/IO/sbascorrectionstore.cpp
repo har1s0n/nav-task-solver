@@ -308,168 +308,8 @@ void SBASCorrectionStore::buildTimelines() {
    ingestFastAndUdre();
    ingestIntegrity();
    ingestDegradation();
-
-   // --------- LONG-TERM (24, 25) ---------
-   for (const auto& r : parsed_.value(MESSAGE_TYPE::LONG_TERM_SATELLITE_ERROR_CORRECTIONS)) {
-      auto m = std::dynamic_pointer_cast<MSG_LONG_TERM_SATELLITE_ERROR_CORRECTIONS> (r);
-
-      if (!m) {
-         continue;
-      }
-
-      for (const auto& s : m->satellites_code_1) {
-         if (auto sat = resolveByMaskNumber(s.prn, m->recvTime)) {
-            longTermBySat_[*sat].push_back({
-               m->recvTime,
-               m->recvTime,
-               m->recvTime.addSecs(kLongTermTimeoutSeconds),
-               s.iode,
-               s.iodp,
-               s.t0,
-               { s.deltaEcef.x, s.deltaEcef.y, s.deltaEcef.z },
-               { s.deltaRoc.x,  s.deltaRoc.y,  s.deltaRoc.z  },
-               true,
-               s.delta_a_f0,
-               s.delta_a_f1,
-               LongTermCorrectionEntry::Source::From25
-            });
-         }
-      }
-
-      for (const auto& s : m->satellites_code_0) {
-         if (auto sat = resolveByMaskNumber(s.prn, m->recvTime)) {
-            longTermBySat_[*sat].push_back({
-               m->recvTime,
-               m->recvTime,
-               m->recvTime.addSecs(kLongTermTimeoutSeconds),
-               s.iode,
-               s.iodp,
-               QTime(0, 0).secsTo(m->recvTime.time()),
-               { s.deltaEcef.x, s.deltaEcef.y, s.deltaEcef.z },
-               { 0, 0, 0 },
-               false,
-               s.delta_a_f0,
-               0.0,
-               LongTermCorrectionEntry::Source::From25
-            });
-         }
-      }
-   }
-
-   for (const auto& r : parsed_.value(MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR)) {
-      auto m = std::dynamic_pointer_cast<MSG_MIXED_CORRECTIONS_SATELLITE_ERROR> (r);
-
-      if (!m) {
-         continue;
-      }
-
-      for (const auto& basePtr : m->satellites) {
-         if (auto c1 = std::dynamic_pointer_cast<VELOCITY_CODE_1> (basePtr)) {
-            if (auto sat = resolveByMaskNumber(c1->prn, m->recvTime)) {
-               longTermBySat_[*sat].push_back({
-                  m->recvTime,
-                  m->recvTime,
-                  m->recvTime.addSecs(kLongTermTimeoutSeconds),
-                  c1->iode,
-                  m->iodp,
-                  c1->t0,
-                  { c1->deltaEcef.x, c1->deltaEcef.y, c1->deltaEcef.z },
-                  { c1->deltaRoc.x,  c1->deltaRoc.y,  c1->deltaRoc.z  },
-                  true,
-                  c1->delta_a_f0,
-                  c1->delta_a_f1,
-                  LongTermCorrectionEntry::Source::From24
-               });
-            }
-         } else if (auto c0 = std::dynamic_pointer_cast<VELOCITY_CODE_0> (basePtr)) {
-            if (auto sat = resolveByMaskNumber(c0->prn, m->recvTime)) {
-               longTermBySat_[*sat].push_back({
-                  m->recvTime,
-                  m->recvTime,
-                  m->recvTime.addSecs(kLongTermTimeoutSeconds),
-                  extractLtIod(*c0),
-                  m->iodp,
-                  QTime(0, 0).secsTo(m->recvTime.time()),
-                  { c0->deltaEcef.x, c0->deltaEcef.y, c0->deltaEcef.z },
-                  { 0, 0, 0 },
-                  false,
-                  c0->delta_a_f0,
-                  0.0,
-                  LongTermCorrectionEntry::Source::From24
-               });
-            }
-         }
-      }
-   }
-
-   auto normalizeUdreSameStart = [](auto& mapOfVecs) {
-                                    for (auto it = mapOfVecs.begin(); it != mapOfVecs.end(); ++it) {
-                                       auto& vec = it.value();
-
-                                       std::sort(vec.begin(), vec.end(), [](const auto& a, const auto& b) {
-            if (a.start != b.start) {
-               return a.start < b.start;
-            }
-
-            if (a.recvTime != b.recvTime) {
-               return a.recvTime < b.recvTime;
-            }
-
-            if (a.source != b.source) {
-               return static_cast<int> (a.source) < static_cast<int> (b.source);
-            }
-            return a.iodf < b.iodf;
-         });
-
-                                       for (int i = 0; i < vec.size() - 1; ++i) {
-                                          if (vec[i].start < vec[i + 1].start) {
-                                             vec[i].end = qMin(vec[i].end, vec[i + 1].start);
-                                          }
-                                       }
-
-                                       vec.erase(
-                                          std::remove_if(vec.begin(), vec.end(), [](const auto& e) {
-            return e.start > e.end;
-         }),
-                                          vec.end()
-                                          );
-                                    }
-                                 };
-
-   auto fixOverlapsSoftSameStart = [](auto& mapOfVecs) {
-                                      for (auto it = mapOfVecs.begin(); it != mapOfVecs.end(); ++it) {
-                                         auto& vec = it.value();
-
-                                         std::sort(vec.begin(), vec.end(), [](const auto& a, const auto& b) {
-            if (a.start != b.start) {
-               return a.start < b.start;
-            }
-
-            if (a.recvTime != b.recvTime) {
-               return a.recvTime < b.recvTime;
-            }
-            return static_cast<int> (a.source) < static_cast<int> (b.source);
-         });
-
-                                         for (int i = 0; i < vec.size() - 1; ++i) {
-                                            if (vec[i].start < vec[i + 1].start) {
-                                               vec[i].end = qMin(vec[i].end, vec[i + 1].start);
-                                            }
-                                         }
-
-                                         vec.erase(
-                                            std::remove_if(vec.begin(), vec.end(), [](const auto& e) {
-            return e.start > e.end;
-         }),
-                                            vec.end()
-                                            );
-                                      }
-                                   };
-
-   normalizeUdreSameStart(udre_);
-
-   fixOverlapsSoftSameStart(fast_);
-   fixOverlapsSoftSameStart(longTermBySat_);
+   ingestLongTerm();
+   normalizeTimelines();
 
    // --------- IONO MASKS (18) ---------
    QHash<int, QVector<std::shared_ptr<MSG_IONOSPHERIC_GRID_POINT_MASK> > > masksByBand;
@@ -826,6 +666,175 @@ void SBASCorrectionStore::ingestDegradation() {
 
       rssUdre_.push_back({ m->recvTime, m->recvTime.addSecs(kDegrParamsTimeoutSeconds), m->RSS_udre == 1u });
    }
+}
+
+// MT25 (code 1 и code 0) и долговременная часть MT24 (VELOCITY_CODE_1 и _0) → longTermBySat_.
+// Срок записи kLongTermTimeoutSeconds (360 с) — [ТП], ссылки на документ в коде нет
+void SBASCorrectionStore::ingestLongTerm() {
+   for (const auto& r : parsed_.value(MESSAGE_TYPE::LONG_TERM_SATELLITE_ERROR_CORRECTIONS)) {
+      auto m = std::dynamic_pointer_cast<MSG_LONG_TERM_SATELLITE_ERROR_CORRECTIONS> (r);
+
+      if (!m) {
+         continue;
+      }
+
+      for (const auto& s : m->satellites_code_1) {
+         if (auto sat = resolveByMaskNumber(s.prn, m->recvTime)) {
+            longTermBySat_[*sat].push_back({
+               m->recvTime,
+               m->recvTime,
+               m->recvTime.addSecs(kLongTermTimeoutSeconds),
+               s.iode,
+               s.iodp,
+               s.t0,
+               { s.deltaEcef.x, s.deltaEcef.y, s.deltaEcef.z },
+               { s.deltaRoc.x,  s.deltaRoc.y,  s.deltaRoc.z  },
+               true,
+               s.delta_a_f0,
+               s.delta_a_f1,
+               LongTermCorrectionEntry::Source::From25
+            });
+         }
+      }
+
+      for (const auto& s : m->satellites_code_0) {
+         if (auto sat = resolveByMaskNumber(s.prn, m->recvTime)) {
+            longTermBySat_[*sat].push_back({
+               m->recvTime,
+               m->recvTime,
+               m->recvTime.addSecs(kLongTermTimeoutSeconds),
+               s.iode,
+               s.iodp,
+               QTime(0, 0).secsTo(m->recvTime.time()),
+               { s.deltaEcef.x, s.deltaEcef.y, s.deltaEcef.z },
+               { 0, 0, 0 },
+               false,
+               s.delta_a_f0,
+               0.0,
+               LongTermCorrectionEntry::Source::From25
+            });
+         }
+      }
+   }
+
+   for (const auto& r : parsed_.value(MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR)) {
+      auto m = std::dynamic_pointer_cast<MSG_MIXED_CORRECTIONS_SATELLITE_ERROR> (r);
+
+      if (!m) {
+         continue;
+      }
+
+      for (const auto& basePtr : m->satellites) {
+         if (auto c1 = std::dynamic_pointer_cast<VELOCITY_CODE_1> (basePtr)) {
+            if (auto sat = resolveByMaskNumber(c1->prn, m->recvTime)) {
+               longTermBySat_[*sat].push_back({
+                  m->recvTime,
+                  m->recvTime,
+                  m->recvTime.addSecs(kLongTermTimeoutSeconds),
+                  c1->iode,
+                  m->iodp,
+                  c1->t0,
+                  { c1->deltaEcef.x, c1->deltaEcef.y, c1->deltaEcef.z },
+                  { c1->deltaRoc.x,  c1->deltaRoc.y,  c1->deltaRoc.z  },
+                  true,
+                  c1->delta_a_f0,
+                  c1->delta_a_f1,
+                  LongTermCorrectionEntry::Source::From24
+               });
+            }
+         } else if (auto c0 = std::dynamic_pointer_cast<VELOCITY_CODE_0> (basePtr)) {
+            if (auto sat = resolveByMaskNumber(c0->prn, m->recvTime)) {
+               longTermBySat_[*sat].push_back({
+                  m->recvTime,
+                  m->recvTime,
+                  m->recvTime.addSecs(kLongTermTimeoutSeconds),
+                  extractLtIod(*c0),
+                  m->iodp,
+                  QTime(0, 0).secsTo(m->recvTime.time()),
+                  { c0->deltaEcef.x, c0->deltaEcef.y, c0->deltaEcef.z },
+                  { 0, 0, 0 },
+                  false,
+                  c0->delta_a_f0,
+                  0.0,
+                  LongTermCorrectionEntry::Source::From24
+               });
+            }
+         }
+      }
+   }
+}
+
+// Окна записей UDRE, FAST и LT: после сортировки запись обрезается началом следующей,
+// пустые окна удаляются
+void SBASCorrectionStore::normalizeTimelines() {
+   auto normalizeUdreSameStart = [](auto& mapOfVecs) {
+                                    for (auto it = mapOfVecs.begin(); it != mapOfVecs.end(); ++it) {
+                                       auto& vec = it.value();
+
+                                       std::sort(vec.begin(), vec.end(), [](const auto& a, const auto& b) {
+            if (a.start != b.start) {
+               return a.start < b.start;
+            }
+
+            if (a.recvTime != b.recvTime) {
+               return a.recvTime < b.recvTime;
+            }
+
+            if (a.source != b.source) {
+               return static_cast<int> (a.source) < static_cast<int> (b.source);
+            }
+            return a.iodf < b.iodf;
+         });
+
+                                       for (int i = 0; i < vec.size() - 1; ++i) {
+                                          if (vec[i].start < vec[i + 1].start) {
+                                             vec[i].end = qMin(vec[i].end, vec[i + 1].start);
+                                          }
+                                       }
+
+                                       vec.erase(
+                                          std::remove_if(vec.begin(), vec.end(), [](const auto& e) {
+            return e.start > e.end;
+         }),
+                                          vec.end()
+                                          );
+                                    }
+                                 };
+
+   auto fixOverlapsSoftSameStart = [](auto& mapOfVecs) {
+                                      for (auto it = mapOfVecs.begin(); it != mapOfVecs.end(); ++it) {
+                                         auto& vec = it.value();
+
+                                         std::sort(vec.begin(), vec.end(), [](const auto& a, const auto& b) {
+            if (a.start != b.start) {
+               return a.start < b.start;
+            }
+
+            if (a.recvTime != b.recvTime) {
+               return a.recvTime < b.recvTime;
+            }
+            return static_cast<int> (a.source) < static_cast<int> (b.source);
+         });
+
+                                         for (int i = 0; i < vec.size() - 1; ++i) {
+                                            if (vec[i].start < vec[i + 1].start) {
+                                               vec[i].end = qMin(vec[i].end, vec[i + 1].start);
+                                            }
+                                         }
+
+                                         vec.erase(
+                                            std::remove_if(vec.begin(), vec.end(), [](const auto& e) {
+            return e.start > e.end;
+         }),
+                                            vec.end()
+                                            );
+                                      }
+                                   };
+
+   normalizeUdreSameStart(udre_);
+
+   fixOverlapsSoftSameStart(fast_);
+   fixOverlapsSoftSameStart(longTermBySat_);
 }
 
 // ---------------- Getters ----------------
