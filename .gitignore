@@ -48,3 +48,6 @@ compile_commands.json
 /.claude/
 /.claude.json
 /.mcp.json
+
+*.user
+.DS_Store
