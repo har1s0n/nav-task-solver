@@ -35,8 +35,6 @@ struct PrnMaskInterval {
 struct UdreEntry {
    QDateTime          start, end;
    QDateTime          recvTime;
-   int                udreIndex{ -1 };
-   double             bound_m{ qQNaN() };
    double             sigma_m2{ qQNaN() };
    int                iodf{ -1 };
    int                iodp{ -1 };
@@ -62,7 +60,6 @@ struct FastPair {
 struct DegrParams {
    QDateTime start, end;
    double    a{ 0.0 };
-   int       updateInterval_s{ 0 };
    int       tLat_s{ 0 }; // t_lat — системное запаздывание, с (ИКД СДКМ, табл. 25)
 };
 

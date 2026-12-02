@@ -429,8 +429,6 @@ void SBASCorrectionStore::ingestFastAndUdre() {
                   m->recvTime,
                   m->recvTime.addSecs(kUdreTimeoutSeconds),
                   m->recvTime,
-                  s.UDREI,
-                  s.doNotUse ? qInf() : s.UDREI_meters,
                   s.doNotUse ? qInf() : s.sigma_UDREI,
                   m->iodf,
                   m->iodp,
@@ -471,8 +469,6 @@ void SBASCorrectionStore::ingestFastAndUdre() {
                m->recvTime,
                m->recvTime.addSecs(kUdreTimeoutSeconds),
                m->recvTime,
-               s.UDREI,
-               s.doNotUse ? qInf() : s.UDREI_meters,
                s.doNotUse ? qInf() : s.sigma_UDREI,
                m->fast_correction.iodf,
                m->fast_correction.iodp,
@@ -499,8 +495,6 @@ void SBASCorrectionStore::ingestIntegrity() {
                m->recvTime,
                m->recvTime.addSecs(kUdreTimeoutSeconds),
                m->recvTime,
-               s.UDREI,
-               s.doNotUse ? qInf() : s.UDREI_meters,
                s.doNotUse ? qInf() : s.sigma_UDREI,
                -1,
                -1,
@@ -527,7 +521,6 @@ void SBASCorrectionStore::ingestDegradation() {
                m->recvTime,
                m->recvTime.addSecs(kDegrTimeoutSeconds),
                s.a,
-               s.updateInterval,
                m->tl
             });
          }
