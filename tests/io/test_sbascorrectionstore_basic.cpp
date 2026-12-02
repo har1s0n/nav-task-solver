@@ -210,6 +210,89 @@ TEST(SBASCorrectionStore, LongTermSelectionIODPAndVelocity) {
    EXPECT_FALSE(st.getLongTermCorrection(sat, T("2025-01-01 00:01:15")).has_value());
 }
 
+// Характеризация путей без скорости (code 0) MT25 и MT24 перед срезом Р6д: t0 — секунда суток
+// приёма, скорость и δa_f1 — 0, окно — 360 с от приёма. Контрольные значения — из входов вручную
+TEST(SBASCorrectionStore, LongTermCode0FromMt25AndMt24) {
+   SBASCorrectionStore st;
+
+   // PRN mask: порядковые номера 1 и 2 → GPS PRN 10 и 11, IODP маски 3
+   auto m1 = makeMsg<MSG_PRN_MASK> ("2025-01-01 00:00:00");
+
+   m1->activePsps = { 10, 11 };
+   {
+      MSG_PRN_MASK::Satelite_PRN a; a.satId = 10; a.systemSat = PURPOSE_SYSTEM::GPS;
+      MSG_PRN_MASK::Satelite_PRN b; b.satId = 11; b.systemSat = PURPOSE_SYSTEM::GPS;
+      m1->satelites = { a, b };
+   }
+   m1->iodp = 3;
+   st.parsed_[MESSAGE_TYPE::PRN_MASK].push_back(m1);
+
+   // MT25, code 0, НКА 1 (PRN 10): IODP — в блоке (s.iodp)
+   auto l25 = makeMsg<MSG_LONG_TERM_SATELLITE_ERROR_CORRECTIONS> ("2025-01-01 00:01:00");
+   {
+      VELOCITY_CODE_0 c0;
+      c0.prn        = 1; c0.iode = 7; c0.iodp = 3; c0.deltaEcef = { 1.0, 2.0, 3.0 };
+      c0.delta_a_f0 = 2.5e-6;
+      l25->satellites_code_0.push_back(c0);
+   }
+   st.parsed_[MESSAGE_TYPE::LONG_TERM_SATELLITE_ERROR_CORRECTIONS].push_back(l25);
+
+   // MT24, code 0, НКА 2 (PRN 11): IODP — сообщения (m->iodp), IODP блока не задан
+   auto l24 = makeMsg<MSG_MIXED_CORRECTIONS_SATELLITE_ERROR> ("2025-01-01 00:01:30");
+   {
+      l24->iodp = 3;
+      auto c0 = std::make_shared<VELOCITY_CODE_0>();
+      c0->prn        = 2; c0->iode = 9; c0->deltaEcef = { 4.0, 5.0, 6.0 };
+      c0->delta_a_f0 = 3.5e-6;
+      l24->satellites.push_back(c0);
+   }
+   st.parsed_[MESSAGE_TYPE::MIXED_CORRECTIONS_SATELLITE_ERROR].push_back(l24);
+
+   st.buildCorrectionIndex();
+
+   const auto hms = [](const QDateTime& t) { return t.toString("hh:mm:ss").toStdString(); };
+
+   // MT25: приём 00:01:00 → t0 = 60 с, окно до 00:07:00
+   auto e25 = st.getLongTermCorrection(Satellite(10, SatelliteSystem::TYPE::GPS), T("2025-01-01 00:02:00"));
+   ASSERT_TRUE(e25.has_value());
+   EXPECT_EQ(hms(e25->recvTime), "00:01:00");
+   EXPECT_EQ(hms(e25->start),    "00:01:00");
+   EXPECT_EQ(hms(e25->end),      "00:07:00");
+   EXPECT_EQ(e25->iod,  7);
+   EXPECT_EQ(e25->iodp, 3);
+   EXPECT_EQ(e25->t0,   60);
+   EXPECT_DOUBLE_EQ(e25->deltaPos.x, 1.0);
+   EXPECT_DOUBLE_EQ(e25->deltaPos.y, 2.0);
+   EXPECT_DOUBLE_EQ(e25->deltaPos.z, 3.0);
+   EXPECT_DOUBLE_EQ(e25->deltaVel.x, 0.0);
+   EXPECT_DOUBLE_EQ(e25->deltaVel.y, 0.0);
+   EXPECT_DOUBLE_EQ(e25->deltaVel.z, 0.0);
+   EXPECT_FALSE(e25->hasVelocity);
+   EXPECT_DOUBLE_EQ(e25->deltaAf0, 2.5e-6);
+   EXPECT_DOUBLE_EQ(e25->deltaAf1, 0.0);
+   EXPECT_TRUE(e25->source == LongTermCorrectionEntry::Source::From25);
+
+   // MT24: приём 00:01:30 → t0 = 90 с, окно до 00:07:30
+   auto e24 = st.getLongTermCorrection(Satellite(11, SatelliteSystem::TYPE::GPS), T("2025-01-01 00:02:00"));
+   ASSERT_TRUE(e24.has_value());
+   EXPECT_EQ(hms(e24->recvTime), "00:01:30");
+   EXPECT_EQ(hms(e24->start),    "00:01:30");
+   EXPECT_EQ(hms(e24->end),      "00:07:30");
+   EXPECT_EQ(e24->iod,  9);
+   EXPECT_EQ(e24->iodp, 3);
+   EXPECT_EQ(e24->t0,   90);
+   EXPECT_DOUBLE_EQ(e24->deltaPos.x, 4.0);
+   EXPECT_DOUBLE_EQ(e24->deltaPos.y, 5.0);
+   EXPECT_DOUBLE_EQ(e24->deltaPos.z, 6.0);
+   EXPECT_DOUBLE_EQ(e24->deltaVel.x, 0.0);
+   EXPECT_DOUBLE_EQ(e24->deltaVel.y, 0.0);
+   EXPECT_DOUBLE_EQ(e24->deltaVel.z, 0.0);
+   EXPECT_FALSE(e24->hasVelocity);
+   EXPECT_DOUBLE_EQ(e24->deltaAf0, 3.5e-6);
+   EXPECT_DOUBLE_EQ(e24->deltaAf1, 0.0);
+   EXPECT_TRUE(e24->source == LongTermCorrectionEntry::Source::From24);
+}
+
 // ---------- ЭТАП 4: IONO 18/26 — билинейная интерполяция ----------
 TEST(SBASCorrectionStore, IonoBilinearInterpolation) {
    SBASCorrectionStore st;
