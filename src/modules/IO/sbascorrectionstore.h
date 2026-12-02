@@ -206,6 +206,9 @@ private:
    void      ingestDegradation();
    void      ingestLongTerm();
    void      normalizeTimelines();
+   void      buildIonoBands(const QDateTime& maxRecv);
+   void      ingestIonoObs();
+   void      normalizeIonoObs();
 
    bool loadHex(const QString& path);
    bool loadCsv(const QString& path);

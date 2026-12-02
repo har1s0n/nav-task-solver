@@ -310,128 +310,9 @@ void SBASCorrectionStore::buildTimelines() {
    ingestDegradation();
    ingestLongTerm();
    normalizeTimelines();
-
-   // --------- IONO MASKS (18) ---------
-   QHash<int, QVector<std::shared_ptr<MSG_IONOSPHERIC_GRID_POINT_MASK> > > masksByBand;
-
-   for (const auto& r : parsed_.value(MESSAGE_TYPE::IONOSPHERIC_GRID_POINT_MASK)) {
-      if (auto m = std::dynamic_pointer_cast<MSG_IONOSPHERIC_GRID_POINT_MASK> (r)) {
-         masksByBand[m->idBand].push_back(std::move(m));
-      }
-   }
-
-   for (auto it = masksByBand.begin(); it != masksByBand.end(); ++it) {
-      auto& vec = it.value();
-
-      for (int i = 0; i < vec.size(); ++i) {
-         if (!vec[i]) {
-            continue;
-         }
-
-         IonoBandSnapshot snap{
-            vec[i]->recvTime,
-            (i + 1 < vec.size() && vec[i + 1])
-                    ? vec[i + 1]->recvTime
-                    : (maxRecv.isValid() ? maxRecv.addSecs(kIonoHoldSeconds)
-                                         : vec[i]->recvTime.addSecs(kIonoHoldSeconds)),
-            it.key(),
-            static_cast<int> (vec[i]->iod)
-         };
-
-         if (!(snap.end > snap.start)) {
-            snap.end = snap.start.addSecs(1);
-         }
-
-         for (const auto& nd : vec[i]->coordinatesRange) {
-            if ((nd.idPoint >= 1) && (nd.idPoint <= 201)) {
-               snap.nodesRad.insert(
-                  nd.idPoint,
-                  { qDegreesToRadians(double(nd.lat)), wrapLon(qDegreesToRadians(double(nd.lon))) }
-                  );
-            }
-         }
-
-         ionoBands_[snap.band].push_back(std::move(snap));
-      }
-   }
-
-   // --------- IONO OBS (26) ---------
-   for (const auto& r : parsed_.value(MESSAGE_TYPE::IONOSPHERIC_DELAY_CORRECTIONS)) {
-      if (auto m = std::dynamic_pointer_cast<MSG_IONOSPHERIC_DELAY_CORRECTIONS> (r)) {
-         const IonoBandSnapshot* snap = nullptr;
-
-         // Обход по ссылке на хранимый вектор: snap указывает в ionoBands_, а не во
-         // временную копию из value(), которая разрушается после цикла.
-         const auto bandIt = ionoBands_.constFind(m->numberBand);
-
-         if (bandIt == ionoBands_.cend()) {
-            continue;
-         }
-
-         // Ослаблена привязка ко времени: ищем узлы по совпадению IODI в нужной зоне.
-         for (const auto& s : bandIt.value()) {
-            if (s.iodi == m->iod) {
-               snap = &s;
-
-               if ((m->recvTime >= s.start) && (m->recvTime < s.end)) {
-                  break;
-               }
-            }
-         }
-
-         if (!snap) {
-            continue;
-         }
-
-         // Точка MT26 — порядковый номер k «1» в IGP Mask снимка MT18 с тем же IODI, считая с 1
-         // (ИКД СДКМ ред. 2.0, 7.9.1, Б.2.1.1); разряд узла — k-й по возрастанию ключ nodesRad.
-         // Ячейки сверх числа узлов маски ни к одному узлу не относятся.
-         auto maskBits = snap->nodesRad.keys();
-         std::sort(maskBits.begin(), maskBits.end());
-
-         for (const auto& bp : m->points) {
-            if ((bp.idPoint == 0u) || (bp.idPoint > static_cast<uint> (maskBits.size()))) {
-               continue;
-            }
-
-            const int  bit    = maskBits[static_cast<qsizetype> (bp.idPoint) - 1];
-            const auto itNode = snap->nodesRad.constFind(bit);
-
-            ionoObs_.push_back({
-               m->recvTime,
-               m->recvTime.addSecs(kIonoHoldSeconds),
-               static_cast<int> (m->numberBand),
-               static_cast<int> (m->iod),
-               bit,
-               itNode.value().first,
-               itNode.value().second,
-               bp.igp,
-               bp.sigma_give,
-               // Признаки узла — порознь; применяются после выбора клетки в findCellCorners (ИКД СДКМ ред. 2.0,
-               // И.3.2.1, с. 133; И.3.3.1)
-               bp.delayDoNotUse,
-               bp.giveiNotMonitored
-            });
-         }
-      }
-   }
-
-   std::sort(ionoObs_.begin(), ionoObs_.end(), ionoObsLess);
-
-   for (int i = 0; i < ionoObs_.size() - 1; ++i) {
-      if ((ionoObs_[i].band == ionoObs_[i + 1].band) &&
-          (ionoObs_[i].iodi == ionoObs_[i + 1].iodi) &&
-          (ionoObs_[i].idPoint == ionoObs_[i + 1].idPoint)) {
-         ionoObs_[i].end = qMin(ionoObs_[i].end, ionoObs_[i + 1].start);
-      }
-   }
-
-   ionoObs_.erase(
-      std::remove_if(ionoObs_.begin(), ionoObs_.end(), [](const IonoObs& e) {
-      return e.start >= e.end;
-   }),
-      ionoObs_.end()
-      );
+   buildIonoBands(maxRecv);
+   ingestIonoObs();
+   normalizeIonoObs();
 }
 
 // Время приёма последнего сообщения набора — по нему ограничены окна последних записей масок
@@ -835,6 +716,139 @@ void SBASCorrectionStore::normalizeTimelines() {
 
    fixOverlapsSoftSameStart(fast_);
    fixOverlapsSoftSameStart(longTermBySat_);
+}
+
+// MT18 → ionoBands_: снимок маски IGP действует до приёма следующей MT18 той же зоны, последний —
+// kIonoHoldSeconds (600 с) после последнего сообщения набора ([ТП], источника нет). По ИКД СДКМ
+// ред. 2.0, табл. Г.2, срок IGP Mask — 1200 с от приёма — задача 9 (б)
+void SBASCorrectionStore::buildIonoBands(const QDateTime& maxRecv) {
+   QHash<int, QVector<std::shared_ptr<MSG_IONOSPHERIC_GRID_POINT_MASK> > > masksByBand;
+
+   for (const auto& r : parsed_.value(MESSAGE_TYPE::IONOSPHERIC_GRID_POINT_MASK)) {
+      if (auto m = std::dynamic_pointer_cast<MSG_IONOSPHERIC_GRID_POINT_MASK> (r)) {
+         masksByBand[m->idBand].push_back(std::move(m));
+      }
+   }
+
+   for (auto it = masksByBand.begin(); it != masksByBand.end(); ++it) {
+      auto& vec = it.value();
+
+      for (int i = 0; i < vec.size(); ++i) {
+         if (!vec[i]) {
+            continue;
+         }
+
+         IonoBandSnapshot snap{
+            vec[i]->recvTime,
+            (i + 1 < vec.size() && vec[i + 1])
+                    ? vec[i + 1]->recvTime
+                    : (maxRecv.isValid() ? maxRecv.addSecs(kIonoHoldSeconds)
+                                         : vec[i]->recvTime.addSecs(kIonoHoldSeconds)),
+            it.key(),
+            static_cast<int> (vec[i]->iod)
+         };
+
+         if (!(snap.end > snap.start)) {
+            snap.end = snap.start.addSecs(1);
+         }
+
+         for (const auto& nd : vec[i]->coordinatesRange) {
+            if ((nd.idPoint >= 1) && (nd.idPoint <= 201)) {
+               snap.nodesRad.insert(
+                  nd.idPoint,
+                  { qDegreesToRadians(double(nd.lat)), wrapLon(qDegreesToRadians(double(nd.lon))) }
+                  );
+            }
+         }
+
+         ionoBands_[snap.band].push_back(std::move(snap));
+      }
+   }
+}
+
+// MT26 → ionoObs_: точка задержки — узел снимка MT18 той же зоны с тем же IODI; запись действует
+// kIonoHoldSeconds (600 с) от приёма — срок ионосферных поправок (ИКД СДКМ ред. 2.0, табл. Г.2)
+void SBASCorrectionStore::ingestIonoObs() {
+   for (const auto& r : parsed_.value(MESSAGE_TYPE::IONOSPHERIC_DELAY_CORRECTIONS)) {
+      if (auto m = std::dynamic_pointer_cast<MSG_IONOSPHERIC_DELAY_CORRECTIONS> (r)) {
+         const IonoBandSnapshot* snap = nullptr;
+
+         // Обход по ссылке на хранимый вектор: snap указывает в ionoBands_, а не во
+         // временную копию из value(), которая разрушается после цикла.
+         const auto bandIt = ionoBands_.constFind(m->numberBand);
+
+         if (bandIt == ionoBands_.cend()) {
+            continue;
+         }
+
+         // Ослаблена привязка ко времени: ищем узлы по совпадению IODI в нужной зоне.
+         for (const auto& s : bandIt.value()) {
+            if (s.iodi == m->iod) {
+               snap = &s;
+
+               if ((m->recvTime >= s.start) && (m->recvTime < s.end)) {
+                  break;
+               }
+            }
+         }
+
+         if (!snap) {
+            continue;
+         }
+
+         // Точка MT26 — порядковый номер k «1» в IGP Mask снимка MT18 с тем же IODI, считая с 1
+         // (ИКД СДКМ ред. 2.0, 7.9.1, Б.2.1.1); разряд узла — k-й по возрастанию ключ nodesRad.
+         // Ячейки сверх числа узлов маски ни к одному узлу не относятся.
+         auto maskBits = snap->nodesRad.keys();
+         std::sort(maskBits.begin(), maskBits.end());
+
+         for (const auto& bp : m->points) {
+            if ((bp.idPoint == 0u) || (bp.idPoint > static_cast<uint> (maskBits.size()))) {
+               continue;
+            }
+
+            const int  bit    = maskBits[static_cast<qsizetype> (bp.idPoint) - 1];
+            const auto itNode = snap->nodesRad.constFind(bit);
+
+            ionoObs_.push_back({
+               m->recvTime,
+               m->recvTime.addSecs(kIonoHoldSeconds),
+               static_cast<int> (m->numberBand),
+               static_cast<int> (m->iod),
+               bit,
+               itNode.value().first,
+               itNode.value().second,
+               bp.igp,
+               bp.sigma_give,
+               // Признаки узла — порознь; применяются после выбора клетки в findCellCorners (ИКД СДКМ ред. 2.0,
+               // И.3.2.1, с. 133; И.3.3.1)
+               bp.delayDoNotUse,
+               bp.giveiNotMonitored
+            });
+         }
+      }
+   }
+}
+
+// Окна ionoObs_: после сортировки (ionoObsLess) запись точки обрезается началом следующей записи
+// той же точки, пустые окна удаляются
+void SBASCorrectionStore::normalizeIonoObs() {
+   std::sort(ionoObs_.begin(), ionoObs_.end(), ionoObsLess);
+
+   for (int i = 0; i < ionoObs_.size() - 1; ++i) {
+      if ((ionoObs_[i].band == ionoObs_[i + 1].band) &&
+          (ionoObs_[i].iodi == ionoObs_[i + 1].iodi) &&
+          (ionoObs_[i].idPoint == ionoObs_[i + 1].idPoint)) {
+         ionoObs_[i].end = qMin(ionoObs_[i].end, ionoObs_[i + 1].start);
+      }
+   }
+
+   ionoObs_.erase(
+      std::remove_if(ionoObs_.begin(), ionoObs_.end(), [](const IonoObs& e) {
+      return e.start >= e.end;
+   }),
+      ionoObs_.end()
+      );
 }
 
 // ---------------- Getters ----------------
