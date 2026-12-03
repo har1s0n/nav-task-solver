@@ -700,8 +700,8 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
                // реального времени. При iod = 252 (V = 840 с, L = 210 с) окно V уже,
                // чем 15-минутный разброс recv внутри 30-минутного цикла эфемерид ГЛОНАСС,
                // поэтому в суррогатной постановке недостижимо в принципе.
-               // Временную валидность LT обеспечивает kLongTermTimeoutSeconds = 360 с
-               // в SBASCorrectionStore (sbascorrectionstore.cpp:17).
+               // Временную валидность LT обеспечивает срок записи 360 с в сторе: kLongTermTimeoutSeconds,
+               // фабрики makeLongTermEntry и makeLongTermEntryNoVelocity (ИКД СДКМ ред. 2.0, табл. Г.2).
                lt = sbas.getLongTermCorrection(sat, epoch);
 
                if (lt) {
