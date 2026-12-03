@@ -1,0 +1,207 @@
+// test_errorcalculator_residuals.cpp — ErrorCalculator::computeResidualErrors(): характеризация перед срезом Р7
+#include <gtest/gtest.h>
+#include <QtCore/QDateTime>
+#include <QtMath>
+#include <cmath>
+#include <memory>
+
+#include <inav/Sp3>
+#include <inav/RINEX>
+#include <inav/Antex>
+#include <inav/SBAS>
+
+#define private public
+#include "modules/IO/datamanager.h"
+#include "modules/NavigationSolver/ErrorCalculator/errorcalculator.h"
+#undef private
+
+using namespace sbas;
+
+namespace {
+QDateTime at(const char* hms) {
+   return QDateTime(QDate(2026, 3, 10), QTime::fromString(QString::fromLatin1(hms), "hh:mm:ss"));
+}
+
+sp3::SP3_RECORD sp3Rec(double xKm, double yKm, double zKm, double clockUs) {
+   sp3::SP3_RECORD r;
+
+   r.coord = COORD_XYZ(xKm, yKm, zKm);
+   r.clock = clockUs;
+   return r;
+}
+
+// Вырожденная орбита GPS: круговая экваториальная (e = i0 = ω = M0 = 0, поправки 0), t = t_oe → аргумент
+// широты 0, долгота узла Ω_k = Ω0 − ω_e·t_oe; положение (√A²·cos Ω_k, √A²·sin Ω_k, 0) ([ТП]: из определения
+// кеплеровых элементов, IS-GPS-200 в docs/ нет)
+rinex::NAV_RECORD gpsNav(double toe, double omega0, double af0, double tgd, int iod) {
+   rinex::NAV_RECORD n;
+
+   n.sqrt_A                = 5153.7;
+   n.Toe                   = toe;
+   n.OMEGA0                = omega0;
+   n.clock.epoch           = at("10:30:00"); // t_oc = t
+   n.clock.svClockBias     = af0;
+   n.TGD                   = tgd;
+   n.IODE                  = iod;
+   n.IODC                  = iod;
+   return n;
+}
+
+// ГЛОНАСС при t = t_b: положение — из записи NAV, часы — −τn = svClockBias
+rinex::NAV_RECORD gloNav(double xKm, double yKm, double zKm, double clockBias) {
+   rinex::NAV_RECORD n;
+
+   n.coord                    = COORD_XYZ(xKm, yKm, zKm);
+   n.clock.epoch              = at("10:30:00");
+   n.clock.svClockBias        = clockBias;
+   n.clock.svRelativeFreqBias = 1.0e-12;
+   return n;
+}
+} // namespace
+
+// Одна эпоха 2026-03-10 10:30:00 (вторник), одна точка, без модели антенн (ЦМ = ФЦА):
+//   G01 — FC+LT; запись NAV 09:30 (IODE 10) заменяется записью 07:30 с IODE = IOD LT = 11 (другой a_f0);
+//   G03 — только FC; G02 — нет NAV (пропуск); R01 — FC+LT code 0, DSB; R02 — без СДКМ.
+// Контрольные значения посчитаны вручную (Python, Decimal), без кода EC:
+//   ΔSP3 = (r_sp3 − r_nav)·LOS − c·(t_sp3,L1 − t_nav,L1), LOS — орт от r_obs к r_sp3;
+//   часы L1: GPS t − T_GD (ИКД СДКМ ред. 2.0, И.2.2, ф. (И.3)), ГЛОНАСС t_sp3 + DSB и −τn (И.2.3, ф. (И.4));
+//   ΔSDCM = (δΔr·LOS − c·δΔt) − PRC − RRC·(t − t_of) (И.2.1, И.2.4–И.2.6; знак FC — §7.6, ф. (2)),
+//   t − t0 — секунда суток + 18 с минус t0; невязка = ΔSP3 − ΔSDCM; мастер-часы — среднее невязок GPS
+//   (методика, шаг 8), итог = невязка − среднее.
+TEST(ErrorCalculator_Residuals, OneEpochGpsGlonassSbasModes) {
+   const QDateTime t = at("10:30:00");
+   const Satellite G01(1, SatelliteSystem::TYPE::GPS);
+   const Satellite G02(2, SatelliteSystem::TYPE::GPS);
+   const Satellite G03(3, SatelliteSystem::TYPE::GPS);
+   const Satellite R01(1, SatelliteSystem::TYPE::GLONASS);
+   const Satellite R02(2, SatelliteSystem::TYPE::GLONASS);
+
+   io::DataManager dm(io::DataManager::Config{});
+
+   // SP3: координаты в км, часы в мкс
+   dm.sp3File_ = std::make_unique<sp3::SP3_FILE>();
+   auto& sp3AtT = dm.sp3File_->records[t];
+
+   sp3AtT[G01] = sp3Rec(26560.62489, -0.0008, 0.0005, 120.003);
+   sp3AtT[G02] = sp3Rec(15000.0, -15000.0, 15000.0, 10.0);
+   sp3AtT[G03] = sp3Rec(0.0003, 26560.62279, 0.0004, -29.9995);
+   sp3AtT[R01] = sp3Rec(10123.4553, 15234.5674, 18345.6791, -49.998);
+   sp3AtT[R02] = sp3Rec(-12000.4998, 8000.2497, 20000.7501, 20.0004);
+
+   // NAV GPS: t_oe — секунда недели t по настенному времени (2·86400 + 10·3600 + 30·60)
+   const double toe      = 210600.0;
+   const double omegaToe = ::constants::WGS84::omega * toe; // Ω_k = 0
+
+   dm.rinexGpsFile_ = std::make_unique<rinex::RINEX_FILE>();
+   auto& gpsNavs = dm.rinexGpsFile_->navRecords;
+
+   gpsNavs[at("07:30:00")][G01] = gpsNav(toe, omegaToe, 1.2e-4, -5.0e-9, 11);
+   gpsNavs[at("09:30:00")][G01] = gpsNav(toe, omegaToe, 1.0e-4, -5.0e-9, 10);
+   gpsNavs[at("09:30:00")][G03] = gpsNav(toe, omegaToe + M_PI_2, -3.0e-5, 2.0e-9, 20); // Ω_k = π/2
+
+   // NAV ГЛОНАСС: t_b = t
+   dm.rinexGlonassFile_ = std::make_unique<rinex::RINEX_FILE>();
+   auto& gloNavs = dm.rinexGlonassFile_->navRecords[t];
+
+   gloNavs[R01] = gloNav(10123.456, 15234.567, 18345.678, -5.0e-5);
+   gloNavs[R02] = gloNav(-12000.5, 8000.25, 20000.75, 2.0e-5);
+
+   // DSB C1C−C2P, нс
+   dm.glonassDcbL3L1_[R01] = 1.5;
+   dm.glonassDcbL3L1_[R02] = -0.8;
+
+   // СДКМ: маска (порядковые 1, 2, 3 → G01, G03, R01; IODP 3), два MT2 для RRC, MT25
+   auto& st = dm.sbasStore_;
+   {
+      auto m = std::make_shared<MSG_PRN_MASK>();
+
+      m->recvTime   = at("10:29:00");
+      m->activePsps = { 1, 3, 38 };
+      MSG_PRN_MASK::Satelite_PRN a; a.satId = 1; a.systemSat = PURPOSE_SYSTEM::GPS;
+      MSG_PRN_MASK::Satelite_PRN b; b.satId = 3; b.systemSat = PURPOSE_SYSTEM::GPS;
+      MSG_PRN_MASK::Satelite_PRN r; r.satId = 1; r.systemSat = PURPOSE_SYSTEM::GLONASS;
+      m->satelites = { a, b, r };
+      m->iodp      = 3;
+      st.parsed_[MESSAGE_TYPE::PRN_MASK].push_back(m);
+   }
+
+   const auto fast = [&st](const char* hms, int iodf, double g01, double g03, double r01) {
+                        auto m = std::make_shared<MSG_FAST_CORRECTIONS>();
+
+                        m->recvTime = at(hms);
+                        m->iodf     = iodf;
+                        m->iodp     = 3;
+                        MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION s;
+                        s.satNum = 1; s.fc = g01; m->satelites.push_back(s);
+                        s.satNum = 2; s.fc = g03; m->satelites.push_back(s);
+                        s.satNum = 3; s.fc = r01; m->satelites.push_back(s);
+                        st.parsed_[MESSAGE_TYPE::FAST_CORRECTIONS_1].push_back(m);
+                     };
+
+   fast("10:29:48", 0, 1.50, -0.40, -0.80); // предыдущие PRC
+   fast("10:29:54", 1, 1.62, -0.43, -0.86); // текущие PRC: RRC·(t − t_of) = 0.12, −0.03, −0.06 м
+
+   {
+      auto m = std::make_shared<MSG_LONG_TERM_SATELLITE_ERROR_CORRECTIONS>();
+
+      m->recvTime = at("10:29:30");
+      VELOCITY_CODE_1 c1;
+      c1.prn        = 1; c1.iode = 11; c1.iodp = 3; c1.t0 = 37800;
+      c1.deltaEcef  = { 0.5, -0.3, 0.2 }; c1.deltaRoc = { 0.001, 0.002, -0.001 };
+      c1.delta_a_f0 = 2.0e-9; c1.delta_a_f1 = 1.0e-11;
+      m->satellites_code_1.push_back(c1);
+      VELOCITY_CODE_0 c0;
+      c0.prn        = 3; c0.iode = 7; c0.iodp = 3; c0.deltaEcef = { 0.3, 0.1, -0.2 };
+      c0.delta_a_f0 = -1.0e-9;
+      m->satellites_code_0.push_back(c0);
+      st.parsed_[MESSAGE_TYPE::LONG_TERM_SATELLITE_ERROR_CORRECTIONS].push_back(m);
+   }
+   st.buildCorrectionIndex();
+
+   pipeline::Context ctx;
+   GRID_POINT        p;
+
+   p.ecef     = COORD_XYZ(1750000.0, 3200000.0, 5200000.0);
+   ctx.dm     = &dm;
+   ctx.gridPoints = { p };
+   ctx.visibleSats[t][p] = { G01, G02, G03, R01, R02 };
+
+   navsolver::ErrorCalculator ec;
+   ec.computeResidualErrors(ctx);
+
+   const auto res = ctx.residualErrors.value(t).value(p);
+   ASSERT_EQ(res.size(), 4); // G02 без NAV пропущен
+
+   struct Expected {
+      Satellite sat;
+      double    deltaSp3, deltaSdcm, residual;
+      COORD_XYZ satEcef;
+   };
+   const Expected expected[] = {
+      { G01, 0.264291313269, -1.894531183092, 1.876718295709, { 26560624.89, -0.8, 0.5 } },
+      { G03, -1.134614095058, 0.46, -1.876718295709, { 0.3, 26560622.79, 0.4 } },
+      { R01, -0.368133627116, 1.274961364814, -1.925199192581, { 10123455.3, 15234567.4, 18345679.1 } },
+      { R02, -0.010596555126, qQNaN(), qQNaN(), { -12000499.8, 8000249.7, 20000750.1 } },
+   };
+
+   for (int i = 0; i < res.size(); ++i) {
+      const auto& e = expected[i];
+      const auto& r = res[i];
+      SCOPED_TRACE(e.sat.toString().toStdString());
+
+      EXPECT_TRUE(r.satellite == e.sat);
+      EXPECT_NEAR(r.deltaSp3, e.deltaSp3, 1e-6);
+
+      if (std::isnan(e.deltaSdcm)) {
+         EXPECT_TRUE(std::isnan(r.deltaSdcm));
+         EXPECT_TRUE(std::isnan(r.residual));
+      } else {
+         EXPECT_NEAR(r.deltaSdcm, e.deltaSdcm, 1e-6);
+         EXPECT_NEAR(r.residual,  e.residual,  1e-6);
+      }
+
+      EXPECT_NEAR(r.satEcef.x, e.satEcef.x, 1e-6);
+      EXPECT_NEAR(r.satEcef.y, e.satEcef.y, 1e-6);
+      EXPECT_NEAR(r.satEcef.z, e.satEcef.z, 1e-6);
+   }
+}

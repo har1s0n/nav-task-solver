@@ -49,6 +49,13 @@ nav_add_gtest(test_errorcalculator_sp3clock
         ErrorCalculator IO
 )
 
+nav_add_gtest(test_errorcalculator_residuals
+    SRCS
+        test_errorcalculator_residuals.cpp
+    LIBS
+        ErrorCalculator IO
+)
+
 # Базовый путь к данным тестов (в исходниках)
 set(NAV_TEST_DATA_DIR ${CMAKE_SOURCE_DIR}/tests/data)
 
