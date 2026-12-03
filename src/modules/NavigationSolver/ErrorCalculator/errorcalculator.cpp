@@ -513,6 +513,73 @@ static inline std::optional<rinex::NAV_RECORD> findGpsNavByIode(const QMap<QDate
    return std::nullopt;
 }
 
+// Записи NAV последней эпохи не позже t (findNavEpochLE): эпоха записей — у ГЛОНАСС это t_b орбиты — и записи
+// по НКА; без файла NAV или такой эпохи — пусто
+struct NavEpoch {
+   QDateTime                                 epoch;
+   const QMap<Satellite, rinex::NAV_RECORD>* bySat = nullptr;
+};
+
+static inline NavEpoch selectNavEpoch(const rinex::NAV_RECORDS* navRecs, const QDateTime& epoch) {
+   if (!navRecs) {
+      return {};
+   }
+
+   const auto it = findNavEpochLE(*navRecs, epoch);
+
+   if (it == navRecs->cend()) {
+      return {};
+   }
+
+   return { it.key(), &it.value() };
+}
+
+// LT для НКА на эпоху t. GPS — первая действующая запись, для которой есть запись NAV с IODE = IOD LT в пределах
+// 14400 с ([ТП], источника нет; findGpsNavByIode); найденная запись NAV заменяет navRec. ГЛОНАСС — запись стора
+// на t. Счётчики gpsLtMatched, gpsLtMissed, gloLtMatched — в st
+static inline std::optional<io::LongTermCorrectionEntry> selectLongTerm(const io::SBASCorrectionStore& sbas,
+                                                                        const rinex::NAV_RECORDS*     navRecsGps,
+                                                                        const Satellite&              sat,
+                                                                        const QDateTime&              epoch,
+                                                                        rinex::NAV_RECORD&            navRec,
+                                                                        Stats&                        st) {
+   std::optional<io::LongTermCorrectionEntry> lt;
+
+   if (sat.getSystem() == SatelliteSystem::TYPE::GPS) {
+      auto allLt = sbas.getAllActiveLongTermCorrections(sat, epoch);
+
+      for (const auto& candidate : allLt) {
+         auto matchingNav = findGpsNavByIode(*navRecsGps, sat, candidate.iod, epoch, 14400);
+
+         if (matchingNav.has_value()) {
+            lt     = candidate;
+            navRec = *matchingNav;
+            ++st.gpsLtMatched;
+            break;
+         }
+      }
+
+      if (!lt && !allLt.isEmpty()) {
+         ++st.gpsLtMissed;
+      }
+   } else if (sat.getSystem() == SatelliteSystem::TYPE::GLONASS) {
+      // Гейт применимости LT снят (решение DEBUG_STATE §1.2).
+      // Снятое условие: t_r ∈ [t_b + L, t_b + L + V] — эвристика приёмника
+      // реального времени. При iod = 252 (V = 840 с, L = 210 с) окно V уже,
+      // чем 15-минутный разброс recv внутри 30-минутного цикла эфемерид ГЛОНАСС,
+      // поэтому в суррогатной постановке недостижимо в принципе.
+      // Временную валидность LT обеспечивает срок записи 360 с в сторе: kLongTermTimeoutSeconds,
+      // фабрики makeLongTermEntry и makeLongTermEntryNoVelocity (ИКД СДКМ ред. 2.0, табл. Г.2).
+      lt = sbas.getLongTermCorrection(sat, epoch);
+
+      if (lt) {
+         ++st.gloLtMatched;
+      }
+   }
+
+   return lt;
+}
+
 bool navsolver::ErrorCalculator::execute(pipeline::Context& ctx) {
    if (!ctx.dm || ctx.gridPoints.isEmpty() || ctx.visibleSats.isEmpty()) {
       qWarning() << "[ErrorCalculator] Недостаточно данных для расчета.";
@@ -588,29 +655,10 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
       const auto* navRecsGlo = noGloNav ? nullptr : &rinexNavGlo->navRecords;
       const auto* navRecsGps = noGpsNav ? nullptr : &rinexNavGps->navRecords;
 
-      decltype(rinexNavGlo->navRecords.cbegin()) itNavEpochGlo;
-      decltype(rinexNavGps->navRecords.cbegin()) itNavEpochGps;
+      const NavEpoch navGlo = selectNavEpoch(navRecsGlo, epoch);
+      const NavEpoch navGps = selectNavEpoch(navRecsGps, epoch);
 
-      const QMap<Satellite, rinex::NAV_RECORD>* navBySatGlo = nullptr;
-      const QMap<Satellite, rinex::NAV_RECORD>* navBySatGps = nullptr;
-
-      if (navRecsGlo) {
-         itNavEpochGlo = findNavEpochLE(*navRecsGlo, epoch);
-
-         if (itNavEpochGlo != navRecsGlo->cend()) {
-            navBySatGlo = &itNavEpochGlo.value();
-         }
-      }
-
-      if (navRecsGps) {
-         itNavEpochGps = findNavEpochLE(*navRecsGps, epoch);
-
-         if (itNavEpochGps != navRecsGps->cend()) {
-            navBySatGps = &itNavEpochGps.value();
-         }
-      }
-
-      if (!navBySatGlo && !navBySatGps) {
+      if (!navGlo.bySat && !navGps.bySat) {
          ++st.epochsSkipNoNav;
          continue;
       }
@@ -642,9 +690,9 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
             const QMap<Satellite, rinex::NAV_RECORD>* navBySat = nullptr;
 
             if (sat.getSystem() == SatelliteSystem::TYPE::GLONASS) {
-               navBySat = navBySatGlo;
+               navBySat = navGlo.bySat;
             } else if (sat.getSystem() == SatelliteSystem::TYPE::GPS) {
-               navBySat = navBySatGps;
+               navBySat = navGps.bySat;
             } else {
                continue;
             }
@@ -664,50 +712,12 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
             const auto& sp3Rec       = itSp3Sat.value();
             rinex::NAV_RECORD navRec = itNavSat.value();
 
-            // ###
             const QDateTime navEpochPicked =
-               (sat.getSystem() == SatelliteSystem::TYPE::GLONASS &&
-                navRecsGlo &&
-                itNavEpochGlo != navRecsGlo->cend())
-                    ? itNavEpochGlo.key()
-                    : QDateTime{};
+               (sat.getSystem() == SatelliteSystem::TYPE::GLONASS) ? navGlo.epoch : QDateTime{};
 
             auto prc = sbas.fastPrc_m(sat, epoch);
 
-            // ========== Получение LT с учётом системы ==========
-            std::optional<io::LongTermCorrectionEntry> lt;
-
-            if (sat.getSystem() == SatelliteSystem::TYPE::GPS) {
-               auto allLt = sbas.getAllActiveLongTermCorrections(sat, epoch);
-
-               for (const auto& candidate : allLt) {
-                  auto matchingNav = findGpsNavByIode(*navRecsGps, sat, candidate.iod, epoch, 14400);
-
-                  if (matchingNav.has_value()) {
-                     lt     = candidate;
-                     navRec = *matchingNav;
-                     ++st.gpsLtMatched;
-                     break;
-                  }
-               }
-
-               if (!lt && !allLt.isEmpty()) {
-                  ++st.gpsLtMissed;
-               }
-            } else if (sat.getSystem() == SatelliteSystem::TYPE::GLONASS) {
-               // Гейт применимости LT снят (решение DEBUG_STATE §1.2).
-               // Снятое условие: t_r ∈ [t_b + L, t_b + L + V] — эвристика приёмника
-               // реального времени. При iod = 252 (V = 840 с, L = 210 с) окно V уже,
-               // чем 15-минутный разброс recv внутри 30-минутного цикла эфемерид ГЛОНАСС,
-               // поэтому в суррогатной постановке недостижимо в принципе.
-               // Временную валидность LT обеспечивает срок записи 360 с в сторе: kLongTermTimeoutSeconds,
-               // фабрики makeLongTermEntry и makeLongTermEntryNoVelocity (ИКД СДКМ ред. 2.0, табл. Г.2).
-               lt = sbas.getLongTermCorrection(sat, epoch);
-
-               if (lt) {
-                  ++st.gloLtMatched;
-               }
-            }
+            const auto lt = selectLongTerm(sbas, navRecsGps, sat, epoch, navRec, st);
 
             // ========== Координаты SP3 (phase center) ==========
             const COORD_XYZ sp3_cm_m = scaleKmToM_ifNeeded(sp3Rec.coord);
