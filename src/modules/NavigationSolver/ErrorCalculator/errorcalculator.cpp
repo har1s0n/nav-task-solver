@@ -31,7 +31,6 @@ struct Stats {
    qint64 gpsLtMatched{ 0 };
    qint64 gpsLtMissed{ 0 };
    qint64 gloLtMatched{ 0 };
-   qint64 gloLtMissed{ 0 };
 
    qint64 masterClkApplied{ 0 };
    qint64 masterClkSkipped{ 0 };
@@ -979,15 +978,14 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
 
    qInfo().noquote()
       << QString("[ErrorCalculator][SBAS] fast+lt=%1 fastOnly=%2 ltOnly=%3 noSbas=%4 "
-                 "gpsLtOk=%5 gpsLtMiss=%6 gloLtOk=%7 gloLtMiss=%8")
+                 "gpsLtOk=%5 gpsLtMiss=%6 gloLtOk=%7")
       .arg(st.satsFastLt)
       .arg(st.satsFastOnly)
       .arg(st.satsLtOnly)
       .arg(st.satsNoSbas)
       .arg(st.gpsLtMatched)
       .arg(st.gpsLtMissed)
-      .arg(st.gloLtMatched)
-      .arg(st.gloLtMissed);
+      .arg(st.gloLtMatched);
 
    qInfo().noquote()
       << QString("[ErrorCalculator][SURROGATE] finite=%1 sbasFinite=%2 improved=%3 worsened=%4 same=%5 "
