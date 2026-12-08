@@ -580,6 +580,76 @@ static inline std::optional<io::LongTermCorrectionEntry> selectLongTerm(const io
    return lt;
 }
 
+// Бортовые координаты НКА на эпоху t, м: GPS — кеплерова орбита на секунду недели t по настенному времени, ГЛОНАСС —
+// интегрирование от эпохи записи NAV (t_b) до t, у прочих систем — координаты записи; км → м по величине
+static inline COORD_XYZ broadcastCoord_m(const rinex::NAV_RECORD& navRec,
+                                         const Satellite&         sat,
+                                         const QDateTime&         navEpochPicked,
+                                         const QDateTime&         epoch) {
+   COORD_XYZ navCoordKm = navRec.coord;
+
+   if (sat.getSystem() == SatelliteSystem::TYPE::GPS) {
+      const double gpsTowOrbit = secondsOfWeekWall(epoch);
+      navCoordKm = evaluateGpsBroadcastCoordKmAtTow(navRec, gpsTowOrbit);
+   } else if (sat.getSystem() == SatelliteSystem::TYPE::GLONASS) {
+      navCoordKm = evaluateGlonassBroadcastCoordAtEpoch(navRec, navEpochPicked, epoch);
+   }
+
+   return scaleKmToM_ifNeeded(navCoordKm);
+}
+
+// Орт LOS от потребителя к НКА: LOS = (r_sp3 − r_obs)/|r_sp3 − r_obs|; при нулевой или нечисловой длине орта нет
+static inline std::optional<COORD_XYZ> unitLos(const COORD_XYZ& r_sp3_pc, const COORD_XYZ& r_obs) {
+   COORD_XYZ los = {
+      r_sp3_pc.x - r_obs.x,
+      r_sp3_pc.y - r_obs.y,
+      r_sp3_pc.z - r_obs.z
+   };
+
+   const double losNorm = std::sqrt(los.x * los.x + los.y * los.y + los.z * los.z);
+
+   if (!(losNorm > 0.0) || !std::isfinite(losNorm)) {
+      return std::nullopt;
+   }
+
+   los.x /= losNorm;
+   los.y /= losNorm;
+   los.z /= losNorm;
+
+   return los;
+}
+
+// Ошибка бортовых эфемерид и часов в проекции на LOS
+struct DeltaSp3 {
+   double orbitProj_m; // (r_sp3 − r_nav)·LOS
+   double clkTerm_m;   // c·(t_sp3,L1 − t_nav,L1)
+   double deltaSp3_m;
+};
+
+static inline DeltaSp3 computeDeltaSp3(const COORD_XYZ& r_sp3_pc,
+                                       const COORD_XYZ& nav_m,
+                                       const COORD_XYZ& los,
+                                       double           clkSp3L1,
+                                       double           clkNavL1) {
+   const COORD_XYZ d_sp3_nav = {
+      r_sp3_pc.x - nav_m.x,
+      r_sp3_pc.y - nav_m.y,
+      r_sp3_pc.z - nav_m.z
+   };
+
+   const double orbitProj_m =
+      d_sp3_nav.x * los.x +
+      d_sp3_nav.y * los.y +
+      d_sp3_nav.z * los.z;
+
+   const double clkDiff_s  = clkSp3L1 - clkNavL1;
+   const double clkTerm_m  = constants::PZ_9011::c * clkDiff_s;
+   // ΔSP3 = (r_sp3 − r_nav)·LOS − c·(t_sp3,L1 − t_nav,L1)
+   const double deltaSp3_m = orbitProj_m - clkTerm_m;
+
+   return { orbitProj_m, clkTerm_m, deltaSp3_m };
+}
+
 bool navsolver::ErrorCalculator::execute(pipeline::Context& ctx) {
    if (!ctx.dm || ctx.gridPoints.isEmpty() || ctx.visibleSats.isEmpty()) {
       qWarning() << "[ErrorCalculator] Недостаточно данных для расчета.";
@@ -744,53 +814,20 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
                r_sp3_pc = result.phaseCenter;
             }
 
-            // ========== Координаты NAV (broadcast) ==========
-            COORD_XYZ navCoordKm = navRec.coord;
+            const COORD_XYZ nav_m = broadcastCoord_m(navRec, sat, navEpochPicked, epoch);
 
-            if (sat.getSystem() == SatelliteSystem::TYPE::GPS) {
-               const double gpsTowOrbit = secondsOfWeekWall(epoch);
-               navCoordKm = evaluateGpsBroadcastCoordKmAtTow(navRec, gpsTowOrbit);
-            } else if (sat.getSystem() == SatelliteSystem::TYPE::GLONASS) {
-               navCoordKm = evaluateGlonassBroadcastCoordAtEpoch(navRec, navEpochPicked, epoch);
-            }
+            const auto losOpt = unitLos(r_sp3_pc, r_obs);
 
-            const COORD_XYZ nav_m = scaleKmToM_ifNeeded(navCoordKm);
-
-            // ========== LOS вектор ==========
-            COORD_XYZ los = {
-               r_sp3_pc.x - r_obs.x,
-               r_sp3_pc.y - r_obs.y,
-               r_sp3_pc.z - r_obs.z
-            };
-
-            const double losNorm = std::sqrt(los.x * los.x + los.y * los.y + los.z * los.z);
-
-            if (!(losNorm > 0.0) || !std::isfinite(losNorm)) {
+            if (!losOpt) {
                continue;
             }
 
-            los.x /= losNorm;
-            los.y /= losNorm;
-            los.z /= losNorm;
-
-            // ========== ΔSP3 (orbit + clock) ==========
-            const COORD_XYZ d_sp3_nav = {
-               r_sp3_pc.x - nav_m.x,
-               r_sp3_pc.y - nav_m.y,
-               r_sp3_pc.z - nav_m.z
-            };
+            const COORD_XYZ& los = *losOpt;
 
             const double clkSp3L1 = correctSp3ClockL3toL1(ctx, sat, epoch, sp3Rec.clock, navRec.TGD, &dcbMissing);
             const double clkNavL1 = computeBroadcastClockL1(sat, navRec, epoch);
 
-            const double orbitProj_m =
-               d_sp3_nav.x * los.x +
-               d_sp3_nav.y * los.y +
-               d_sp3_nav.z * los.z;
-
-            const double clkDiff_s  = clkSp3L1 - clkNavL1;
-            const double clkTerm_m  = constants::PZ_9011::c * clkDiff_s;
-            const double deltaSp3_m = orbitProj_m - clkTerm_m;
+            const auto [orbitProj_m, clkTerm_m, deltaSp3_m] = computeDeltaSp3(r_sp3_pc, nav_m, los, clkSp3L1, clkNavL1);
 
             // ========== SBAS коррекции ==========
             const bool     hasFast    = prc.has_value();
