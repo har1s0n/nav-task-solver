@@ -1,0 +1,34 @@
+     1.4            M                                       ANTEX VERSION / SYST
+A                                                           PCV TYPE / REFANT   
+nav-task-solver test R7v2: synthetic, zero PCO              COMMENT             
+                                                            END OF HEADER       
+                                                            START OF ANTENNA    
+BLOCK IIF           G01                 G901      2000-001A TYPE / SERIAL NO    
+     0.0                                                    DAZI                
+     0.0  14.0   1.0                                        ZEN1 / ZEN2 / DZEN  
+     1                                                      # OF FREQUENCIES    
+  2000     1     1     0     0    0.0000000                 VALID FROM          
+   G01                                                      START OF FREQUENCY  
+      0.00      0.00      0.00                              NORTH / EAST / UP   
+   G01                                                      END OF FREQUENCY    
+                                                            END OF ANTENNA      
+                                                            START OF ANTENNA    
+BLOCK IIF           G03                 G903      2000-002A TYPE / SERIAL NO    
+     0.0                                                    DAZI                
+     0.0  14.0   1.0                                        ZEN1 / ZEN2 / DZEN  
+     1                                                      # OF FREQUENCIES    
+  2000     1     1     0     0    0.0000000                 VALID FROM          
+   G01                                                      START OF FREQUENCY  
+      0.00      0.00      0.00                              NORTH / EAST / UP   
+   G01                                                      END OF FREQUENCY    
+                                                            END OF ANTENNA      
+                                                            START OF ANTENNA    
+GLONASS-M           R01                 R901      2000-003A TYPE / SERIAL NO    
+     0.0                                                    DAZI                
+     0.0  14.0   1.0                                        ZEN1 / ZEN2 / DZEN  
+     1                                                      # OF FREQUENCIES    
+  2000     1     1     0     0    0.0000000                 VALID FROM          
+   R01                                                      START OF FREQUENCY  
+      0.00      0.00      0.00                              NORTH / EAST / UP   
+   R01                                                      END OF FREQUENCY    
+                                                            END OF ANTENNA      

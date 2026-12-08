@@ -225,3 +225,43 @@ TEST(ErrorCalculator_Residuals, OneEpochGpsGlonassSbasModes) {
 
    expectResiduals(ctx.residualErrors.value(s.t).value(s.p), expectedRows(s));
 }
+
+// С моделью антенн: синтетический ANTEX с нулевым PCO (tests/data/antex/zero_pco.atx) — ФЦА совпадает с ЦМ — и
+// метаданные PRN → SVN для G01, G03, R01. У R02 метаданных нет: SVN_NOT_RESOLVED, строка [EC][CM2PC_FAIL], НКА
+// пропускается; у остальных — те же контрольные значения, что без модели. [ТП]: формат ANTEX — по разбору
+// inavFramework (Antex/reader.cpp) и образцу IGS_20.atx, спецификации в docs/ нет
+TEST(ErrorCalculator_Residuals, AntennaModelZeroPcoSkipsUnresolvedSvn) {
+   const Scenario             s;
+   io::DataManager            dm(io::DataManager::Config{});
+   pipeline::Context          ctx;
+   navsolver::ErrorCalculator ec;
+
+   fillInputs(s, dm, ctx);
+
+   satmeta::SATELLITE_METADATA_FILE meta;
+   const auto addSvn = [&meta](const Satellite& sat, const char* svn) {
+                          satmeta::SatelliteMetadataRecord r;
+
+                          r.svn    = QString::fromLatin1(svn);
+                          r.system = sat.getSystem();
+                          r.prn    = sat.getNumber();
+                          meta.records.insert(satmeta::SatelliteMetadataReader::makeKey(r.system, r.prn), r);
+                          meta.bySvn.insert(r.svn, r);
+                       };
+
+   addSvn(s.G01, "G901");
+   addSvn(s.G03, "G903");
+   addSvn(s.R01, "R901");
+
+   dm.antennaModel_ = std::make_unique<antex::SatelliteAntennaModel>();
+   ASSERT_TRUE(dm.antennaModel_->loadAntex(QString::fromUtf8(TEST_DATA_DIR "/antex/zero_pco.atx")));
+   ASSERT_TRUE(dm.antennaModel_->loadMetadata(meta));
+   ASSERT_TRUE(dm.antennaModel_->isReady());
+
+   ec.computeResidualErrors(ctx);
+
+   auto rows = expectedRows(s);
+
+   rows.pop_back(); // R02 — нет метаданных PRN → SVN, пропущен
+   expectResiduals(ctx.residualErrors.value(s.t).value(s.p), rows);
+}
