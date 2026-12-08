@@ -4,6 +4,7 @@
 #include <QtMath>
 #include <cmath>
 #include <memory>
+#include <vector>
 
 #include <inav/Sp3>
 #include <inav/RINEX>
@@ -57,26 +58,27 @@ rinex::NAV_RECORD gloNav(double xKm, double yKm, double zKm, double clockBias) {
    n.clock.svRelativeFreqBias = 1.0e-12;
    return n;
 }
-} // namespace
 
-// Одна эпоха 2026-03-10 10:30:00 (вторник), одна точка, без модели антенн (ЦМ = ФЦА):
+// Сценарий: эпоха 2026-03-10 10:30:00 (вторник), одна точка, пять НКА
+struct Scenario {
+   QDateTime  t = at("10:30:00");
+   Satellite  G01{ 1, SatelliteSystem::TYPE::GPS };
+   Satellite  G02{ 2, SatelliteSystem::TYPE::GPS };
+   Satellite  G03{ 3, SatelliteSystem::TYPE::GPS };
+   Satellite  R01{ 1, SatelliteSystem::TYPE::GLONASS };
+   Satellite  R02{ 2, SatelliteSystem::TYPE::GLONASS };
+   GRID_POINT p;
+
+   Scenario() {
+      p.ecef = COORD_XYZ(1750000.0, 3200000.0, 5200000.0);
+   }
+};
+
+// Входы сценария — SP3, NAV, DSB, СДКМ — и контекст: точка, видимые НКА
 //   G01 — FC+LT; запись NAV 09:30 (IODE 10) заменяется записью 07:30 с IODE = IOD LT = 11 (другой a_f0);
 //   G03 — только FC; G02 — нет NAV (пропуск); R01 — FC+LT code 0, DSB; R02 — без СДКМ.
-// Контрольные значения посчитаны вручную (Python, Decimal), без кода EC:
-//   ΔSP3 = (r_sp3 − r_nav)·LOS − c·(t_sp3,L1 − t_nav,L1), LOS — орт от r_obs к r_sp3;
-//   часы L1: GPS t − T_GD (ИКД СДКМ ред. 2.0, И.2.2, ф. (И.3)), ГЛОНАСС t_sp3 + DSB и −τn (И.2.3, ф. (И.4));
-//   ΔSDCM = (δΔr·LOS − c·δΔt) − PRC − RRC·(t − t_of) (И.2.1, И.2.4–И.2.6; знак FC — §7.6, ф. (2)),
-//   t − t0 — секунда суток + 18 с минус t0; невязка = ΔSP3 − ΔSDCM; мастер-часы — среднее невязок GPS
-//   (методика, шаг 8), итог = невязка − среднее.
-TEST(ErrorCalculator_Residuals, OneEpochGpsGlonassSbasModes) {
-   const QDateTime t = at("10:30:00");
-   const Satellite G01(1, SatelliteSystem::TYPE::GPS);
-   const Satellite G02(2, SatelliteSystem::TYPE::GPS);
-   const Satellite G03(3, SatelliteSystem::TYPE::GPS);
-   const Satellite R01(1, SatelliteSystem::TYPE::GLONASS);
-   const Satellite R02(2, SatelliteSystem::TYPE::GLONASS);
-
-   io::DataManager dm(io::DataManager::Config{});
+void fillInputs(const Scenario& s, io::DataManager& dm, pipeline::Context& ctx) {
+   const auto& [t, G01, G02, G03, R01, R02, p] = s;
 
    // SP3: координаты в км, часы в мкс
    dm.sp3File_ = std::make_unique<sp3::SP3_FILE>();
@@ -158,34 +160,38 @@ TEST(ErrorCalculator_Residuals, OneEpochGpsGlonassSbasModes) {
    }
    st.buildCorrectionIndex();
 
-   pipeline::Context ctx;
-   GRID_POINT        p;
-
-   p.ecef     = COORD_XYZ(1750000.0, 3200000.0, 5200000.0);
    ctx.dm     = &dm;
    ctx.gridPoints = { p };
    ctx.visibleSats[t][p] = { G01, G02, G03, R01, R02 };
+}
 
-   navsolver::ErrorCalculator ec;
-   ec.computeResidualErrors(ctx);
+struct Expected {
+   Satellite sat;
+   double    deltaSp3, deltaSdcm, residual;
+   COORD_XYZ satEcef;
+};
 
-   const auto res = ctx.residualErrors.value(t).value(p);
-   ASSERT_EQ(res.size(), 4); // G02 без NAV пропущен
-
-   struct Expected {
-      Satellite sat;
-      double    deltaSp3, deltaSdcm, residual;
-      COORD_XYZ satEcef;
+// Контрольные значения записей G01, G03, R01, R02 (в этом порядке) при ЦМ = ФЦА; посчитаны вручную (Python,
+// Decimal), без кода EC:
+//   ΔSP3 = (r_sp3 − r_nav)·LOS − c·(t_sp3,L1 − t_nav,L1), LOS — орт от r_obs к r_sp3;
+//   часы L1: GPS t − T_GD (ИКД СДКМ ред. 2.0, И.2.2, ф. (И.3)), ГЛОНАСС t_sp3 + DSB и −τn (И.2.3, ф. (И.4));
+//   ΔSDCM = (δΔr·LOS − c·δΔt) − PRC − RRC·(t − t_of) (И.2.1, И.2.4–И.2.6; знак FC — §7.6, ф. (2)),
+//   t − t0 — секунда суток + 18 с минус t0; невязка = ΔSP3 − ΔSDCM; мастер-часы — среднее невязок GPS
+//   (методика, шаг 8), итог = невязка − среднее.
+std::vector<Expected> expectedRows(const Scenario& s) {
+   return {
+      { s.G01, 0.264291313269, -1.894531183092, 1.876718295709, { 26560624.89, -0.8, 0.5 } },
+      { s.G03, -1.134614095058, 0.46, -1.876718295709, { 0.3, 26560622.79, 0.4 } },
+      { s.R01, -0.368133627116, 1.274961364814, -1.925199192581, { 10123455.3, 15234567.4, 18345679.1 } },
+      { s.R02, -0.010596555126, qQNaN(), qQNaN(), { -12000499.8, 8000249.7, 20000750.1 } },
    };
-   const Expected expected[] = {
-      { G01, 0.264291313269, -1.894531183092, 1.876718295709, { 26560624.89, -0.8, 0.5 } },
-      { G03, -1.134614095058, 0.46, -1.876718295709, { 0.3, 26560622.79, 0.4 } },
-      { R01, -0.368133627116, 1.274961364814, -1.925199192581, { 10123455.3, 15234567.4, 18345679.1 } },
-      { R02, -0.010596555126, qQNaN(), qQNaN(), { -12000499.8, 8000249.7, 20000750.1 } },
-   };
+}
+
+void expectResiduals(const QVector<ResidualError>& res, const std::vector<Expected>& expected) {
+   ASSERT_EQ(res.size(), static_cast<qsizetype> (expected.size()));
 
    for (int i = 0; i < res.size(); ++i) {
-      const auto& e = expected[i];
+      const auto& e = expected[static_cast<std::size_t> (i)];
       const auto& r = res[i];
       SCOPED_TRACE(e.sat.toString().toStdString());
 
@@ -204,4 +210,18 @@ TEST(ErrorCalculator_Residuals, OneEpochGpsGlonassSbasModes) {
       EXPECT_NEAR(r.satEcef.y, e.satEcef.y, 1e-6);
       EXPECT_NEAR(r.satEcef.z, e.satEcef.z, 1e-6);
    }
+}
+} // namespace
+
+// Без модели антенн (ЦМ = ФЦА): G02 без NAV пропущен, остальные — по контрольным значениям
+TEST(ErrorCalculator_Residuals, OneEpochGpsGlonassSbasModes) {
+   const Scenario             s;
+   io::DataManager            dm(io::DataManager::Config{});
+   pipeline::Context          ctx;
+   navsolver::ErrorCalculator ec;
+
+   fillInputs(s, dm, ctx);
+   ec.computeResidualErrors(ctx);
+
+   expectResiduals(ctx.residualErrors.value(s.t).value(s.p), expectedRows(s));
 }
