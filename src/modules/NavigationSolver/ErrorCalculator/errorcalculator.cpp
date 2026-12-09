@@ -580,6 +580,40 @@ static inline std::optional<io::LongTermCorrectionEntry> selectLongTerm(const io
    return lt;
 }
 
+// Положение НКА по SP3 для LOS и невязки, м: центр масс записи SP3 (км → м по величине), при готовой модели антенн —
+// фазовый центр антенны (convertMassCenter2PhaseCenter, диапазон по умолчанию для системы). Отказ модели — положения
+// нет, НКА пропускается; строка [EC][CM2PC_FAIL] — при logFailure (первая точка эпохи)
+static inline std::optional<COORD_XYZ> sp3PhaseCenter(const antex::SatelliteAntennaModel* antennaModel,
+                                                      const Satellite&                    sat,
+                                                      const QDateTime&                    epoch,
+                                                      const sp3::SP3_RECORD&              sp3Rec,
+                                                      const COORD_XYZ&                    r_obs,
+                                                      bool                                logFailure) {
+   const COORD_XYZ sp3_cm_m = scaleKmToM_ifNeeded(sp3Rec.coord);
+   COORD_XYZ r_sp3_pc       = sp3_cm_m;
+
+   if (antennaModel && antennaModel->isReady()) {
+      auto band   = antex::SatelliteAntennaModel::defaultBandForSystem(sat.getSystem());
+      auto result = antennaModel->convertMassCenter2PhaseCenter(sat, epoch, band, sp3_cm_m, r_obs);
+
+      if (!result.isValid) {
+         if (logFailure) {
+            qWarning().noquote()
+               << QString("[EC][CM2PC_FAIL] epoch=%1 sat=%2 code=%3 error=%4")
+               .arg(epoch.toString(Qt::ISODate))
+               .arg(sat.toString())
+               .arg(result.errorCode)
+               .arg(result.errorMessage);
+         }
+         return std::nullopt;
+      }
+
+      r_sp3_pc = result.phaseCenter;
+   }
+
+   return r_sp3_pc;
+}
+
 // Бортовые координаты НКА на эпоху t, м: GPS — кеплерова орбита на секунду недели t по настенному времени, ГЛОНАСС —
 // интегрирование от эпохи записи NAV (t_b) до t, у прочих систем — координаты записи; км → м по величине
 static inline COORD_XYZ broadcastCoord_m(const rinex::NAV_RECORD& navRec,
@@ -789,30 +823,14 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
 
             const auto lt = selectLongTerm(sbas, navRecsGps, sat, epoch, navRec, st);
 
-            // ========== Координаты SP3 (phase center) ==========
-            const COORD_XYZ sp3_cm_m = scaleKmToM_ifNeeded(sp3Rec.coord);
-            COORD_XYZ r_sp3_pc       = sp3_cm_m;
+            const auto pcOpt = sp3PhaseCenter(ctx.dm->getAntennaModel(), sat, epoch, sp3Rec, r_obs,
+                                              itPoint == pointMap.cbegin());
 
-            const auto* antennaModel = ctx.dm->getAntennaModel();
-
-            if (antennaModel && antennaModel->isReady()) {
-               auto band   = antex::SatelliteAntennaModel::defaultBandForSystem(sat.getSystem());
-               auto result = antennaModel->convertMassCenter2PhaseCenter(sat, epoch, band, sp3_cm_m, r_obs);
-
-               if (!result.isValid) {
-                  if (itPoint == pointMap.cbegin()) {
-                     qWarning().noquote()
-                        << QString("[EC][CM2PC_FAIL] epoch=%1 sat=%2 code=%3 error=%4")
-                        .arg(epoch.toString(Qt::ISODate))
-                        .arg(sat.toString())
-                        .arg(result.errorCode)
-                        .arg(result.errorMessage);
-                  }
-                  continue;
-               }
-
-               r_sp3_pc = result.phaseCenter;
+            if (!pcOpt) {
+               continue;
             }
+
+            const COORD_XYZ& r_sp3_pc = *pcOpt;
 
             const COORD_XYZ nav_m = broadcastCoord_m(navRec, sat, navEpochPicked, epoch);
 
