@@ -781,6 +781,73 @@ static inline DeltaSdcm computeDeltaSdcm(const io::SBASCorrectionStore&         
    return { sbasMode, prc_m, rrc_m, dr_los_m, dt_lt_m, deltaSdcm_m, residualRaw_m };
 }
 
+// Строка [EC][SBAS_DIAG] (первая точка эпохи): составляющие ΔSP3 и ΔSDCM НКА и невязка;
+// gap = PRC − c·(t_sp3,L1 − t_nav,L1)
+static inline void logSbasDiag(const QDateTime& epoch,
+                               const Satellite& sat,
+                               SbasMode         sbasMode,
+                               double           orbitProj_m,
+                               double           clkTerm_m,
+                               double           dr_los_m,
+                               double           dt_lt_m,
+                               double           prc_m,
+                               double           deltaSp3_m,
+                               double           deltaSdcm_m,
+                               double           residualRaw_m) {
+   qDebug().noquote()
+      << QString("[EC][SBAS_DIAG] ep=%1 sat=%2 mode=%3 orbitProj=%4 clkTerm=%5 "
+                 "dr_los=%6 dt_lt=%7 prc=%8 dSp3=%9 dSdcm=%10 resid=%11 gap=%12")
+      .arg(epoch.toString(Qt::ISODate)).arg(sat.toString()).arg(int(sbasMode))
+      .arg(orbitProj_m,       0, 'f', 3).arg(clkTerm_m, 0, 'f', 3)
+      .arg(dr_los_m,          0, 'f', 3).arg(dt_lt_m, 0, 'f', 3).arg(prc_m, 0, 'f', 3)
+      .arg(deltaSp3_m,        0, 'f', 3).arg(deltaSdcm_m, 0, 'f', 3).arg(residualRaw_m, 0, 'f', 3)
+      .arg(prc_m - clkTerm_m, 0, 'f', 3);
+}
+
+// Строка [EC][BIND] (первая точка эпохи): привязка ΔSP3 и поправок СДКМ НКА — IODE записи NAV, эпоха NAV ГЛОНАСС,
+// поля LT (без LT — −1, «—», NaN), IODP и момент приёма текущей FC
+static inline void logBind(const io::SBASCorrectionStore&                    sbas,
+                           const Satellite&                                  sat,
+                           const QDateTime&                                  epoch,
+                           const rinex::NAV_RECORD&                          navRec,
+                           const QDateTime&                                  navEpochPicked,
+                           const std::optional<io::LongTermCorrectionEntry>& lt) {
+   const int navIode = std::isfinite(navRec.IODE) ? qRound(navRec.IODE) : -1; // IODE записи deltaSp3 (для GPS — после
+                                                                              // IODE-replace)
+   const auto fIodp = sbas.fastIodp(sat, epoch);
+   const auto fLast = sbas.fastLastUpdate(sat, epoch);
+   QString line =
+      QString("[EC][BIND] ep=%1 sat=%2 sys=%3 | dSp3.navIODE=%4 navEpoch=%5 "
+              "| LT iod=%6 iodp=%7 t0=%8 recv=%9 daf0=%10 daf1=%11 dPos=(%12,%13,%14) "
+              "| FAST iodp=%15 recv=%16")
+      .arg(epoch.toString(Qt::ISODate)).arg(sat.toString()).arg(int(sat.getSystem()))
+      .arg(navIode)
+      .arg(navEpochPicked.isValid() ? navEpochPicked.toString(Qt::ISODate) : QStringLiteral("—"));
+
+   if (lt) {
+      line = line.arg(lt->iod).arg(lt->iodp).arg(lt->t0)
+         .arg(lt->recvTime.toString(Qt::ISODateWithMs))
+         .arg(lt->deltaAf0,   0, 'e', 3)
+         .arg(lt->deltaAf1,   0, 'e', 3)
+         .arg(lt->deltaPos.x, 0, 'f', 3)
+         .arg(lt->deltaPos.y, 0, 'f', 3)
+         .arg(lt->deltaPos.z, 0, 'f', 3);
+   } else {
+      line = line.arg(-1).arg(-1).arg(-1)
+         .arg(QStringLiteral("—"))
+         .arg(qQNaN(), 0, 'e', 3)
+         .arg(qQNaN(), 0, 'e', 3)
+         .arg(qQNaN(), 0, 'f', 3)
+         .arg(qQNaN(), 0, 'f', 3)
+         .arg(qQNaN(), 0, 'f', 3);
+   }
+
+   qInfo().noquote()
+      << line
+      .arg(fIodp ? *fIodp : -1)
+      .arg(fLast ? fLast->toString(Qt::ISODateWithMs) : QStringLiteral("—"));
+}
+
 bool navsolver::ErrorCalculator::execute(pipeline::Context& ctx) {
    if (!ctx.dm || ctx.gridPoints.isEmpty() || ctx.visibleSats.isEmpty()) {
       qWarning() << "[ErrorCalculator] Недостаточно данных для расчета.";
@@ -947,41 +1014,11 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
             const auto [sbasMode, prc_m, rrc_m, dr_los_m, dt_lt_m, deltaSdcm_m, residualRaw_m] =
                computeDeltaSdcm(sbas, sat, epoch, prc, lt, los, deltaSp3_m, st);
 
-            // ###
             if ((sbasMode != SbasMode::None) && (itPoint == pointMap.cbegin())) {
-               qDebug().noquote()
-                  << QString("[EC][SBAS_DIAG] ep=%1 sat=%2 mode=%3 orbitProj=%4 clkTerm=%5 "
-                             "dr_los=%6 dt_lt=%7 prc=%8 dSp3=%9 dSdcm=%10 resid=%11 gap=%12")
-                  .arg(epoch.toString(Qt::ISODate)).arg(sat.toString()).arg(int(sbasMode))
-                  .arg(orbitProj_m,       0, 'f', 3).arg(clkTerm_m, 0, 'f', 3)
-                  .arg(dr_los_m,          0, 'f', 3).arg(dt_lt_m, 0, 'f', 3).arg(prc_m, 0, 'f', 3)
-                  .arg(deltaSp3_m,        0, 'f', 3).arg(deltaSdcm_m, 0, 'f', 3).arg(residualRaw_m, 0, 'f', 3)
-                  .arg(prc_m - clkTerm_m, 0, 'f', 3);
+               logSbasDiag(epoch, sat, sbasMode, orbitProj_m, clkTerm_m, dr_los_m, dt_lt_m, prc_m, deltaSp3_m,
+                           deltaSdcm_m, residualRaw_m);
+               logBind(sbas, sat, epoch, navRec, navEpochPicked, lt);
             }
-
-            if ((sbasMode != SbasMode::None) && (itPoint == pointMap.cbegin())) {
-               const int navIode = std::isfinite(navRec.IODE) ? qRound(navRec.IODE) : -1; // IODE записи deltaSp3 (для GPS — после
-                                                                                          // IODE-replace)
-               const auto fIodp = sbas.fastIodp(sat, epoch);
-               const auto fLast = sbas.fastLastUpdate(sat, epoch);
-               qInfo().noquote()
-                  << QString("[EC][BIND] ep=%1 sat=%2 sys=%3 | dSp3.navIODE=%4 navEpoch=%5 "
-                             "| LT iod=%6 iodp=%7 t0=%8 recv=%9 daf0=%10 daf1=%11 dPos=(%12,%13,%14) "
-                             "| FAST iodp=%15 recv=%16")
-                  .arg(epoch.toString(Qt::ISODate)).arg(sat.toString()).arg(int(sat.getSystem()))
-                  .arg(navIode)
-                  .arg(navEpochPicked.isValid() ? navEpochPicked.toString(Qt::ISODate) : QStringLiteral("—"))
-                  .arg(lt ? lt->iod  : -1).arg(lt ? lt->iodp : -1).arg(lt ? lt->t0 : -1)
-                  .arg(lt ? lt->recvTime.toString(Qt::ISODateWithMs) : QStringLiteral("—"))
-                  .arg(lt ? lt->deltaAf0 : qQNaN(),   0, 'e', 3)
-                  .arg(lt ? lt->deltaAf1 : qQNaN(),   0, 'e', 3)
-                  .arg(lt ? lt->deltaPos.x : qQNaN(), 0, 'f', 3)
-                  .arg(lt ? lt->deltaPos.y : qQNaN(), 0, 'f', 3)
-                  .arg(lt ? lt->deltaPos.z : qQNaN(), 0, 'f', 3)
-                  .arg(fIodp ? *fIodp : -1)
-                  .arg(fLast ? fLast->toString(Qt::ISODateWithMs) : QStringLiteral("—"));
-            }
-            // ###
 
             temp.push_back(TempResidual{
                .sat         = sat,
