@@ -684,6 +684,103 @@ static inline DeltaSp3 computeDeltaSp3(const COORD_XYZ& r_sp3_pc,
    return { orbitProj_m, clkTerm_m, deltaSp3_m };
 }
 
+// Счётчики режимов СДКМ: FC и LT, только FC, только LT, без СДКМ
+static inline void countSbasMode(Stats& st, bool hasFast, bool hasLt) noexcept {
+   if (hasFast && hasLt) {
+      ++st.satsFastLt;
+   } else if (hasFast) {
+      ++st.satsFastOnly;
+   } else if (hasLt) {
+      ++st.satsLtOnly;
+   } else {
+      ++st.satsNoSbas;
+   }
+}
+
+// RRC·(t − t_of), м, по текущей и предыдущей FC стора; 0 — без FC, без предыдущей FC и при интервале FC не больше
+// 0,5 с ([ТП]: ф. (И.10) порога не задаёт). t_of — момент приёма FC, интервалы — в целых секундах (QDateTime::secsTo)
+static inline double rrcTerm_m(const io::SBASCorrectionStore& sbas,
+                               const Satellite&               sat,
+                               const QDateTime&               epoch,
+                               bool                           hasFast) {
+   double rrc_m = 0.0;
+
+   if (hasFast) {
+      auto fp = sbas.fastCurrentPrevious(sat, epoch);
+
+      if (fp && qIsFinite(fp->current.prc_m) && qIsFinite(fp->previous.prc_m)) {
+         const double dt_fast = fp->previous.recvTime.secsTo(fp->current.recvTime);
+
+         if (std::abs(dt_fast) > 0.5) {
+            // RRC = (FC − FC_previous)/(t_of − t_of,previous) — ИКД СДКМ ред. 2.0, И.2.6, ф. (И.10)
+            const double rrc      = (fp->current.prc_m - fp->previous.prc_m) / dt_fast;
+            const double dt_apply = fp->current.recvTime.secsTo(epoch);
+
+            // RRC·(t − t_of) — ИКД СДКМ ред. 2.0, 7.6, ф. (2); И.2.5, ф. (И.9)
+            rrc_m = rrc * dt_apply;
+         }
+      }
+   }
+
+   return rrc_m;
+}
+
+// Поправки СДКМ НКА в проекции на LOS и невязка, м
+struct DeltaSdcm {
+   SbasMode sbasMode;
+   double   prc_m;         // PRC текущей FC; 0 — без FC
+   double   rrc_m;         // RRC·(t − t_of)
+   double   dr_los_m;      // δΔr·LOS; 0 — без LT
+   double   dt_lt_m;       // c·δΔt; 0 — без LT
+   double   deltaSdcm_m;   // NaN — без FC и LT
+   double   residualRaw_m; // ΔSP3 − ΔSDCM; NaN — без FC и LT
+};
+
+// ΔSDCM НКА на эпоху по FC (prc — PRC стора) и LT (lt — selectLongTerm) и невязка; без FC и LT — NaN. Режим СДКМ —
+// detectSbasMode, счётчики режимов — в st
+static inline DeltaSdcm computeDeltaSdcm(const io::SBASCorrectionStore&                    sbas,
+                                         const Satellite&                                  sat,
+                                         const QDateTime&                                  epoch,
+                                         const std::optional<double>&                      prc,
+                                         const std::optional<io::LongTermCorrectionEntry>& lt,
+                                         const COORD_XYZ&                                  los,
+                                         double                                            deltaSp3_m,
+                                         Stats&                                            st) {
+   const bool     hasFast    = prc.has_value();
+   const bool     hasLt      = lt.has_value();
+   const bool     hasAnySbas = hasFast || hasLt;
+   const double   prc_m      = hasFast ? (*prc) : 0.0;
+   const SbasMode sbasMode   = detectSbasMode(hasFast, hasLt);
+
+   countSbasMode(st, hasFast, hasLt);
+
+   double dr_los_m = 0.0;
+   double dt_lt_m  = 0.0;
+
+   if (hasLt) {
+      const int ltDeltaSec   = computeLtDeltaSecSnt(*lt, epoch);
+      const COORD_XYZ deltaR = evaluateLtDeltaR(*lt, ltDeltaSec);
+
+      // δΔr·LOS; δΔr = δr + δṙ·(t − t0) — ИКД СДКМ ред. 2.0, И.2.4, ф. (И.8) (evaluateLtDeltaR)
+      dr_los_m = deltaR.x * los.x + deltaR.y * los.y + deltaR.z * los.z;
+      dt_lt_m  = evaluateLtClockMeters(*lt, ltDeltaSec);
+   }
+
+   const double rrc_m = rrcTerm_m(sbas, sat, epoch, hasFast);
+
+   // ΔSDCM = (δΔr·LOS − c·δΔt) − PRC − RRC·(t − t_of) — ИКД СДКМ ред. 2.0: δΔt — И.2.1, ф. (И.1), И.2.2, ф. (И.2),
+   // И.2.3, ф. (И.5); знак PRC и RRC — 7.6, ф. (2)
+   const double deltaSdcm_m =
+      hasAnySbas ? ((hasLt ? (dr_los_m - dt_lt_m) : 0.0) - prc_m - rrc_m)
+                      : qQNaN();
+
+   // невязка = ΔSP3 − ΔSDCM
+   const double residualRaw_m =
+      hasAnySbas ? (deltaSp3_m - deltaSdcm_m) : qQNaN();
+
+   return { sbasMode, prc_m, rrc_m, dr_los_m, dt_lt_m, deltaSdcm_m, residualRaw_m };
+}
+
 bool navsolver::ErrorCalculator::execute(pipeline::Context& ctx) {
    if (!ctx.dm || ctx.gridPoints.isEmpty() || ctx.visibleSats.isEmpty()) {
       qWarning() << "[ErrorCalculator] Недостаточно данных для расчета.";
@@ -847,61 +944,11 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
 
             const auto [orbitProj_m, clkTerm_m, deltaSp3_m] = computeDeltaSp3(r_sp3_pc, nav_m, los, clkSp3L1, clkNavL1);
 
-            // ========== SBAS коррекции ==========
-            const bool     hasFast    = prc.has_value();
-            const bool     hasLt      = lt.has_value();
-            const bool     hasAnySbas = hasFast || hasLt;
-            const double   prc_m      = hasFast ? (*prc) : 0.0;
-            const SbasMode sbasMode   = detectSbasMode(hasFast, hasLt);
-
-            if (hasFast && hasLt) {
-               ++st.satsFastLt;
-            } else if (hasFast) {
-               ++st.satsFastOnly;
-            } else if (hasLt) {
-               ++st.satsLtOnly;
-            } else {
-               ++st.satsNoSbas;
-            }
-
-            double dr_los_m = 0.0;
-            double dt_lt_m  = 0.0;
-
-            if (hasLt) {
-               const int ltDeltaSec   = computeLtDeltaSecSnt(*lt, epoch);
-               const COORD_XYZ deltaR = evaluateLtDeltaR(*lt, ltDeltaSec);
-
-               dr_los_m = deltaR.x * los.x + deltaR.y * los.y + deltaR.z * los.z;
-               dt_lt_m  = evaluateLtClockMeters(*lt, ltDeltaSec);
-            }
-
-            double rrc_m = 0.0;
-
-            if (hasFast) {
-               auto fp = sbas.fastCurrentPrevious(sat, epoch);
-
-               if (fp && qIsFinite(fp->current.prc_m) && qIsFinite(fp->previous.prc_m)) {
-                  const double dt_fast = fp->previous.recvTime.secsTo(fp->current.recvTime);
-
-                  if (std::abs(dt_fast) > 0.5) {
-                     const double rrc      = (fp->current.prc_m - fp->previous.prc_m) / dt_fast;
-                     const double dt_apply = fp->current.recvTime.secsTo(epoch);
-
-                     rrc_m = rrc * dt_apply;
-                  }
-               }
-            }
-
-            // ========== Residual формула ==========
-            const double deltaSdcm_m =
-               hasAnySbas ? ((hasLt ? (dr_los_m - dt_lt_m) : 0.0) - prc_m - rrc_m)
-                               : qQNaN();
-
-            const double residualRaw_m =
-               hasAnySbas ? (deltaSp3_m - deltaSdcm_m) : qQNaN();
+            const auto [sbasMode, prc_m, rrc_m, dr_los_m, dt_lt_m, deltaSdcm_m, residualRaw_m] =
+               computeDeltaSdcm(sbas, sat, epoch, prc, lt, los, deltaSp3_m, st);
 
             // ###
-            if (hasAnySbas && (itPoint == pointMap.cbegin())) {
+            if ((sbasMode != SbasMode::None) && (itPoint == pointMap.cbegin())) {
                qDebug().noquote()
                   << QString("[EC][SBAS_DIAG] ep=%1 sat=%2 mode=%3 orbitProj=%4 clkTerm=%5 "
                              "dr_los=%6 dt_lt=%7 prc=%8 dSp3=%9 dSdcm=%10 resid=%11 gap=%12")
@@ -912,7 +959,7 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
                   .arg(prc_m - clkTerm_m, 0, 'f', 3);
             }
 
-            if (hasAnySbas && (itPoint == pointMap.cbegin())) {
+            if ((sbasMode != SbasMode::None) && (itPoint == pointMap.cbegin())) {
                const int navIode = std::isfinite(navRec.IODE) ? qRound(navRec.IODE) : -1; // IODE записи deltaSp3 (для GPS — после
                                                                                           // IODE-replace)
                const auto fIodp = sbas.fastIodp(sat, epoch);
