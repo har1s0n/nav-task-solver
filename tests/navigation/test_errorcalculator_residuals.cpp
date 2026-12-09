@@ -305,3 +305,35 @@ TEST(ErrorCalculator_Residuals, LtOnlyAndZeroRrc) {
    rows[2].deltaSdcm = 1.214961364814;  rows[2].residual = -1.010199192581; // R01: LT и PRC без RRC
    expectResiduals(ctx.residualErrors.value(s.t).value(s.p), rows);
 }
+
+// Нет входов — Context без DataManager, нет NAV GPS и ГЛОНАСС, нет SP3: выход до очистки, прежние невязки в
+// ctx.residualErrors остаются (характеризация)
+TEST(ErrorCalculator_Residuals, NoInputsKeepsResiduals) {
+   const Scenario s;
+   const auto     expectKept = [&s](const char* what, auto&& removeInput) {
+                                  SCOPED_TRACE(what);
+                                  io::DataManager            dm(io::DataManager::Config{});
+                                  pipeline::Context          ctx;
+                                  navsolver::ErrorCalculator ec;
+                                  ResidualError              previous;
+
+                                  fillInputs(s, dm, ctx);
+                                  removeInput(dm, ctx);
+                                  previous.satellite           = s.R01;
+                                  ctx.residualErrors[s.t][s.p] = { previous };
+                                  ec.computeResidualErrors(ctx);
+
+                                  ASSERT_EQ(ctx.residualErrors.size(), 1);
+                                  const auto kept = ctx.residualErrors.value(s.t).value(s.p);
+
+                                  ASSERT_EQ(kept.size(), 1);
+                                  EXPECT_TRUE(kept.front().satellite == s.R01);
+                               };
+
+   expectKept("нет DataManager", [](io::DataManager&, pipeline::Context& ctx) { ctx.dm = nullptr; });
+   expectKept("нет NAV", [](io::DataManager& dm, pipeline::Context&) {
+                 dm.rinexGpsFile_.reset();
+                 dm.rinexGlonassFile_.reset();
+              });
+   expectKept("нет SP3", [](io::DataManager& dm, pipeline::Context&) { dm.sp3File_.reset(); });
+}
