@@ -3,7 +3,9 @@
 #include <QtCore/QDateTime>
 #include <QtMath>
 #include <cmath>
+#include <initializer_list>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <inav/Sp3>
@@ -57,6 +59,26 @@ rinex::NAV_RECORD gloNav(double xKm, double yKm, double zKm, double clockBias) {
    n.clock.svClockBias        = clockBias;
    n.clock.svRelativeFreqBias = 1.0e-12;
    return n;
+}
+
+// MT2 (FAST_CORRECTIONS_1) с IODP 3: PRC по порядковым номерам маски — пары {satNum, fc}
+void addFast(io::SBASCorrectionStore& st, const QDateTime& recvTime, int iodf,
+             std::initializer_list<std::pair<uint, double>> fcBySatNum) {
+   auto m = std::make_shared<MSG_FAST_CORRECTIONS>();
+
+   m->recvTime = recvTime;
+   m->iodf     = iodf;
+   m->iodp     = 3;
+
+   for (const auto& [satNum, fc] : fcBySatNum) {
+      MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION s;
+
+      s.satNum = satNum;
+      s.fc     = fc;
+      m->satelites.push_back(s);
+   }
+
+   st.parsed_[MESSAGE_TYPE::FAST_CORRECTIONS_1].push_back(m);
 }
 
 // Сценарий: эпоха 2026-03-10 10:30:00 (вторник), одна точка, пять НКА
@@ -127,21 +149,10 @@ void fillInputs(const Scenario& s, io::DataManager& dm, pipeline::Context& ctx) 
       st.parsed_[MESSAGE_TYPE::PRN_MASK].push_back(m);
    }
 
-   const auto fast = [&st](const char* hms, int iodf, double g01, double g03, double r01) {
-                        auto m = std::make_shared<MSG_FAST_CORRECTIONS>();
-
-                        m->recvTime = at(hms);
-                        m->iodf     = iodf;
-                        m->iodp     = 3;
-                        MSG_FAST_CORRECTIONS::Satelite_PRN_FAST_CORRECTION s;
-                        s.satNum = 1; s.fc = g01; m->satelites.push_back(s);
-                        s.satNum = 2; s.fc = g03; m->satelites.push_back(s);
-                        s.satNum = 3; s.fc = r01; m->satelites.push_back(s);
-                        st.parsed_[MESSAGE_TYPE::FAST_CORRECTIONS_1].push_back(m);
-                     };
-
-   fast("10:29:48", 0, 1.50, -0.40, -0.80); // предыдущие PRC
-   fast("10:29:54", 1, 1.62, -0.43, -0.86); // текущие PRC: RRC·(t − t_of) = 0.12, −0.03, −0.06 м
+   // предыдущие PRC
+   addFast(st, at("10:29:48"), 0, { { 1, 1.50 }, { 2, -0.40 }, { 3, -0.80 } });
+   // текущие PRC: RRC·(t − t_of) = 0.12, −0.03, −0.06 м
+   addFast(st, at("10:29:54"), 1, { { 1, 1.62 }, { 2, -0.43 }, { 3, -0.86 } });
 
    {
       auto m = std::make_shared<MSG_LONG_TERM_SATELLITE_ERROR_CORRECTIONS>();
