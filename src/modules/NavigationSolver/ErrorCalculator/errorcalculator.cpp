@@ -1067,153 +1067,93 @@ static inline TempResidual satResidual(const io::SBASCorrectionStore& sbas,
    };
 }
 
-bool navsolver::ErrorCalculator::execute(pipeline::Context& ctx) {
-   if (!ctx.dm || ctx.gridPoints.isEmpty() || ctx.visibleSats.isEmpty()) {
-      qWarning() << "[ErrorCalculator] Недостаточно данных для расчета.";
-      return false;
-   }
-   computeResidualErrors(ctx);
+// ========== Шаг 8 методики: master-clock correction по GPS ==========
+// Мастер-часы точки, м: среднее конечных невязок GPS; без них — NaN; счётчики masterClkApplied, masterClkSkipped —
+// в st, строка [EC][MASTER_CLK] — первая точка эпохи
+static inline double masterClock_m(const QVector<TempResidual>& temp,
+                                   const QDateTime&             epoch,
+                                   bool                         firstPoint,
+                                   Stats&                       st) {
+   double gpsResidualSum   = 0.0;
+   qint64 gpsResidualCount = 0;
 
-   return true;
-}
-
-void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
-   const auto inputs = residualInputs(ctx);
-
-   if (!inputs) {
-      return;
-   }
-
-   ctx.residualErrors.clear();
-
-   Stats st;
-
-   const auto& sbas    = ctx.dm->getSBASStore();
-
-   qint64 dcbMissing = 0;
-
-   for (auto itEpoch = ctx.visibleSats.cbegin(); itEpoch != ctx.visibleSats.cend(); ++itEpoch) {
-      ++st.epochsTotal;
-
-      const QDateTime& epoch = itEpoch.key();
-      const auto& pointMap   = itEpoch.value();
-
-      const auto ep = epochInputs(*inputs, epoch, st);
-
-      if (!ep) {
+   for (const auto& tr : temp) {
+      if (!qIsFinite(tr.residualRaw)) {
          continue;
       }
 
-      for (auto itPoint = pointMap.cbegin(); itPoint != pointMap.cend(); ++itPoint) {
-         const auto& point = itPoint.key();
-         const auto& sats  = itPoint.value();
-         const bool firstPoint = (itPoint == pointMap.cbegin());
-
-         if (sats.isEmpty()) {
-            continue;
-         }
-
-         st.satsVisible += sats.size();
-
-         QVector<TempResidual> temp;
-         temp.reserve(sats.size());
-
-         const COORD_XYZ r_obs = point.ecef;
-
-         for (const auto& sat : sats) {
-            const auto in = satInputs(*ep, sbas, ctx.dm->getAntennaModel(), sat, epoch, r_obs, firstPoint, st);
-
-            if (!in) {
-               continue;
-            }
-
-            const auto& sp3Rec = *in->sp3Rec;
-            const auto& navRec = in->navRec;
-
-            const double clkSp3L1 = correctSp3ClockL3toL1(ctx, sat, epoch, sp3Rec.clock, navRec.TGD, &dcbMissing);
-            const double clkNavL1 = computeBroadcastClockL1(sat, navRec, epoch);
-
-            temp.push_back(satResidual(sbas, sat, epoch, *in, clkSp3L1, clkNavL1, firstPoint, st));
-         }
-
-         if (temp.isEmpty()) {
-            continue;
-         }
-
-         // ========== Шаг 8 методики: master-clock correction по GPS ==========
-         double gpsResidualSum   = 0.0;
-         qint64 gpsResidualCount = 0;
-
-         for (const auto& tr : temp) {
-            if (!qIsFinite(tr.residualRaw)) {
-               continue;
-            }
-
-            if (tr.sat.getSystem() == SatelliteSystem::TYPE::GPS) {
-               gpsResidualSum += tr.residualRaw;
-               ++gpsResidualCount;
-            }
-         }
-
-         double deltaClk_m = qQNaN();
-
-         if (gpsResidualCount > 0) {
-            deltaClk_m = gpsResidualSum / static_cast<double> (gpsResidualCount);
-            ++st.masterClkApplied;
-         } else {
-            ++st.masterClkSkipped;
-         }
-
-         // Лог master clock (только первая точка в эпохе)
-         if ((gpsResidualCount > 0) && (itPoint == pointMap.cbegin())) {
-            qDebug().noquote()
-               << QString("[EC][MASTER_CLK] epoch=%1 deltaClk_m=%2 gpsCount=%3")
-               .arg(epoch.toString(Qt::ISODate))
-               .arg(deltaClk_m, 0, 'f', 4)
-               .arg(gpsResidualCount);
-         }
-
-         // ========== Формирование результата ==========
-         QVector<ResidualError> result;
-         result.reserve(temp.size());
-
-         for (const auto& tr : temp) {
-            double residualFinal_m = tr.residualRaw;
-
-            if (qIsFinite(deltaClk_m) && qIsFinite(residualFinal_m)) {
-               residualFinal_m -= deltaClk_m;
-            }
-
-            const bool clkApplied = qIsFinite(deltaClk_m);
-            accumulateMasterClkEffect(st, tr.residualRaw, residualFinal_m, clkApplied);
-
-            if (qIsFinite(residualFinal_m)) {
-               ++st.residualsFinite;
-
-               if (tr.mode != SbasMode::None) {
-                  ++st.sbasFiniteCases;
-               }
-               accumulateOutcome(st, tr.mode, tr.deltaSp3, residualFinal_m);
-            }
-
-            result.append(ResidualError{
-               .satellite = tr.sat,
-               .deltaSp3  = tr.deltaSp3,
-               .deltaSdcm = tr.deltaSdcm,
-               .residual  = residualFinal_m,
-               .satEcef   = tr.satEcef
-            });
-
-            ++st.satsProcessed;
-         }
-
-         if (!result.isEmpty()) {
-            ctx.residualErrors[epoch][point] = std::move(result);
-         }
+      if (tr.sat.getSystem() == SatelliteSystem::TYPE::GPS) {
+         gpsResidualSum += tr.residualRaw;
+         ++gpsResidualCount;
       }
    }
 
-   // ========== Итоговая статистика ==========
+   double deltaClk_m = qQNaN();
+
+   if (gpsResidualCount > 0) {
+      deltaClk_m = gpsResidualSum / static_cast<double> (gpsResidualCount);
+      ++st.masterClkApplied;
+   } else {
+      ++st.masterClkSkipped;
+   }
+
+   // Лог master clock (только первая точка в эпохе)
+   if ((gpsResidualCount > 0) && firstPoint) {
+      qDebug().noquote()
+         << QString("[EC][MASTER_CLK] epoch=%1 deltaClk_m=%2 gpsCount=%3")
+         .arg(epoch.toString(Qt::ISODate))
+         .arg(deltaClk_m, 0, 'f', 4)
+         .arg(gpsResidualCount);
+   }
+
+   return deltaClk_m;
+}
+
+// ========== Формирование результата ==========
+// Результат точки: итог = невязка − мастер-часы (при конечных обоих, иначе невязка), ΔSP3, ΔSDCM, положение НКА;
+// счётчики итога и выигрыша — в st
+static inline QVector<ResidualError> buildResult(const QVector<TempResidual>& temp,
+                                                 double                       deltaClk_m,
+                                                 Stats&                       st) {
+   QVector<ResidualError> result;
+   result.reserve(temp.size());
+
+   for (const auto& tr : temp) {
+      double residualFinal_m = tr.residualRaw;
+
+      if (qIsFinite(deltaClk_m) && qIsFinite(residualFinal_m)) {
+         residualFinal_m -= deltaClk_m;
+      }
+
+      const bool clkApplied = qIsFinite(deltaClk_m);
+      accumulateMasterClkEffect(st, tr.residualRaw, residualFinal_m, clkApplied);
+
+      if (qIsFinite(residualFinal_m)) {
+         ++st.residualsFinite;
+
+         if (tr.mode != SbasMode::None) {
+            ++st.sbasFiniteCases;
+         }
+         accumulateOutcome(st, tr.mode, tr.deltaSp3, residualFinal_m);
+      }
+
+      result.append(ResidualError{
+         .satellite = tr.sat,
+         .deltaSp3  = tr.deltaSp3,
+         .deltaSdcm = tr.deltaSdcm,
+         .residual  = residualFinal_m,
+         .satEcef   = tr.satEcef
+      });
+
+      ++st.satsProcessed;
+   }
+
+   return result;
+}
+
+// ========== Итоговая статистика ==========
+// Итоговые строки [ErrorCalculator][STATS], [SBAS], [SURROGATE] по счётчикам прогона
+static inline void logSummary(const Stats& st, qint64 dcbMissing) {
    qInfo().noquote()
       << QString("[ErrorCalculator][STATS] epochs=%1 skipSp3=%2 skipNav=%3 "
                  "visible=%4 processed=%5 missingNav=%6 dcbMissing=%7 masterClkApplied=%8 masterClkSkipped=%9")
@@ -1259,6 +1199,84 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
       .arg(st.worsenedLtOnly)
       .arg(st.masterClkImproved)
       .arg(st.masterClkWorsened);
+}
+
+bool navsolver::ErrorCalculator::execute(pipeline::Context& ctx) {
+   if (!ctx.dm || ctx.gridPoints.isEmpty() || ctx.visibleSats.isEmpty()) {
+      qWarning() << "[ErrorCalculator] Недостаточно данных для расчета.";
+      return false;
+   }
+   computeResidualErrors(ctx);
+
+   return true;
+}
+
+void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
+   const auto inputs = residualInputs(ctx);
+
+   if (!inputs) {
+      return;
+   }
+
+   ctx.residualErrors.clear();
+
+   Stats st;
+
+   const auto& sbas    = ctx.dm->getSBASStore();
+
+   qint64 dcbMissing = 0;
+
+   for (auto itEpoch = ctx.visibleSats.cbegin(); itEpoch != ctx.visibleSats.cend(); ++itEpoch) {
+      ++st.epochsTotal;
+
+      const QDateTime& epoch = itEpoch.key();
+      const auto& pointMap   = itEpoch.value();
+
+      const auto ep = epochInputs(*inputs, epoch, st);
+
+      if (!ep) {
+         continue;
+      }
+
+      for (auto itPoint = pointMap.cbegin(); itPoint != pointMap.cend(); ++itPoint) {
+         const auto& point = itPoint.key();
+         const auto& sats  = itPoint.value();
+         const bool firstPoint = (itPoint == pointMap.cbegin());
+
+         st.satsVisible += sats.size();
+
+         QVector<TempResidual> temp;
+         temp.reserve(sats.size());
+
+         const COORD_XYZ r_obs = point.ecef;
+
+         for (const auto& sat : sats) {
+            const auto in = satInputs(*ep, sbas, ctx.dm->getAntennaModel(), sat, epoch, r_obs, firstPoint, st);
+
+            if (!in) {
+               continue;
+            }
+
+            const auto& sp3Rec = *in->sp3Rec;
+            const auto& navRec = in->navRec;
+
+            const double clkSp3L1 = correctSp3ClockL3toL1(ctx, sat, epoch, sp3Rec.clock, navRec.TGD, &dcbMissing);
+            const double clkNavL1 = computeBroadcastClockL1(sat, navRec, epoch);
+
+            temp.push_back(satResidual(sbas, sat, epoch, *in, clkSp3L1, clkNavL1, firstPoint, st));
+         }
+
+         if (temp.isEmpty()) {
+            continue;
+         }
+
+         const double deltaClk_m = masterClock_m(temp, epoch, firstPoint, st);
+
+         ctx.residualErrors[epoch][point] = buildResult(temp, deltaClk_m, st);
+      }
+   }
+
+   logSummary(st, dcbMissing);
 }
 
 // ============================================================================
