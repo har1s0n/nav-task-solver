@@ -848,6 +848,79 @@ static inline void logBind(const io::SBASCorrectionStore&                    sba
       .arg(fLast ? fLast->toString(Qt::ISODateWithMs) : QStringLiteral("—"));
 }
 
+// Входы невязок из DataManager контекста: NAV ГЛОНАСС и GPS (хотя бы одной системы) и SP3; без DataManager, без NAV
+// обеих систем или без SP3 — пусто, строка предупреждения
+struct ResidualInputs {
+   const rinex::RINEX_FILE* rinexNavGlo;
+   const rinex::RINEX_FILE* rinexNavGps;
+   bool                     noGloNav;
+   bool                     noGpsNav;
+   const sp3::SP3_FILE*     sp3;
+};
+
+static inline std::optional<ResidualInputs> residualInputs(const pipeline::Context& ctx) {
+   if (!ctx.dm) {
+      qWarning() << "[ErrorCalculator] Некорректный Context (ctx.dm=nullptr)";
+      return std::nullopt;
+   }
+
+   const auto* rinexNavGlo = ctx.dm->getRinexGlonassFile();
+   const auto* rinexNavGps = ctx.dm->getRinexGpsFile();
+
+   const bool noGloNav = (!rinexNavGlo || rinexNavGlo->navRecords.isEmpty());
+   const bool noGpsNav = (!rinexNavGps || rinexNavGps->navRecords.isEmpty());
+
+   if (noGloNav && noGpsNav) {
+      qWarning() << "[ErrorCalculator] NAV отсутствует или не загружен (GLONASS и GPS)";
+      return std::nullopt;
+   }
+
+   const auto* sp3 = ctx.dm->getSP3File();
+
+   if (!sp3 || sp3->records.isEmpty()) {
+      qWarning() << "[ErrorCalculator] SP3 отсутствует или пуст";
+      return std::nullopt;
+   }
+
+   return ResidualInputs{ rinexNavGlo, rinexNavGps, noGloNav, noGpsNav, sp3 };
+}
+
+// Входы эпохи: записи SP3 эпохи, NAV GPS (для LT) и эпохи NAV ГЛОНАСС и GPS (selectNavEpoch); без записей SP3 эпохи или
+// без NAV обеих систем — пусто, счётчики пропуска — в st
+struct EpochInputs {
+   const QMap<Satellite, sp3::SP3_RECORD>* sp3BySat;
+   const rinex::NAV_RECORDS*               navRecsGps;
+   NavEpoch                                navGlo;
+   NavEpoch                                navGps;
+};
+
+static inline std::optional<EpochInputs> epochInputs(const ResidualInputs& in, const QDateTime& epoch, Stats& st) {
+   const auto [rinexNavGlo, rinexNavGps, noGloNav, noGpsNav, sp3] = in;
+   const auto& sp3Recs = sp3->records;
+
+   const auto itSp3Epoch = sp3Recs.constFind(epoch);
+
+   if (itSp3Epoch == sp3Recs.cend()) {
+      ++st.epochsSkipNoSp3;
+      return std::nullopt;
+   }
+
+   const auto* navRecsGlo = noGloNav ? nullptr : &rinexNavGlo->navRecords;
+   const auto* navRecsGps = noGpsNav ? nullptr : &rinexNavGps->navRecords;
+
+   const NavEpoch navGlo = selectNavEpoch(navRecsGlo, epoch);
+   const NavEpoch navGps = selectNavEpoch(navRecsGps, epoch);
+
+   if (!navGlo.bySat && !navGps.bySat) {
+      ++st.epochsSkipNoNav;
+      return std::nullopt;
+   }
+
+   const auto& sp3BySat = itSp3Epoch.value();
+
+   return EpochInputs{ &sp3BySat, navRecsGps, navGlo, navGps };
+}
+
 bool navsolver::ErrorCalculator::execute(pipeline::Context& ctx) {
    if (!ctx.dm || ctx.gridPoints.isEmpty() || ctx.visibleSats.isEmpty()) {
       qWarning() << "[ErrorCalculator] Недостаточно данных для расчета.";
@@ -859,26 +932,9 @@ bool navsolver::ErrorCalculator::execute(pipeline::Context& ctx) {
 }
 
 void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
-   if (!ctx.dm) {
-      qWarning() << "[ErrorCalculator] Некорректный Context (ctx.dm=nullptr)";
-      return;
-   }
+   const auto inputs = residualInputs(ctx);
 
-   const auto* rinexNavGlo = ctx.dm->getRinexGlonassFile();
-   const auto* rinexNavGps = ctx.dm->getRinexGpsFile();
-
-   const bool noGloNav = (!rinexNavGlo || rinexNavGlo->navRecords.isEmpty());
-   const bool noGpsNav = (!rinexNavGps || rinexNavGps->navRecords.isEmpty());
-
-   if (noGloNav && noGpsNav) {
-      qWarning() << "[ErrorCalculator] NAV отсутствует или не загружен (GLONASS и GPS)";
-      return;
-   }
-
-   const auto* sp3 = ctx.dm->getSP3File();
-
-   if (!sp3 || sp3->records.isEmpty()) {
-      qWarning() << "[ErrorCalculator] SP3 отсутствует или пуст";
+   if (!inputs) {
       return;
    }
 
@@ -886,7 +942,6 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
 
    Stats st;
 
-   const auto& sp3Recs = sp3->records;
    const auto& sbas    = ctx.dm->getSBASStore();
 
    qint64 dcbMissing = 0;
@@ -913,25 +968,16 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
       const QDateTime& epoch = itEpoch.key();
       const auto& pointMap   = itEpoch.value();
 
-      const auto itSp3Epoch = sp3Recs.constFind(epoch);
+      const auto ep = epochInputs(*inputs, epoch, st);
 
-      if (itSp3Epoch == sp3Recs.cend()) {
-         ++st.epochsSkipNoSp3;
+      if (!ep) {
          continue;
       }
 
-      const auto* navRecsGlo = noGloNav ? nullptr : &rinexNavGlo->navRecords;
-      const auto* navRecsGps = noGpsNav ? nullptr : &rinexNavGps->navRecords;
-
-      const NavEpoch navGlo = selectNavEpoch(navRecsGlo, epoch);
-      const NavEpoch navGps = selectNavEpoch(navRecsGps, epoch);
-
-      if (!navGlo.bySat && !navGps.bySat) {
-         ++st.epochsSkipNoNav;
-         continue;
-      }
-
-      const auto& sp3BySat = itSp3Epoch.value();
+      const auto&     sp3BySat   = *ep->sp3BySat;
+      const auto*     navRecsGps = ep->navRecsGps;
+      const NavEpoch& navGlo     = ep->navGlo;
+      const NavEpoch& navGps     = ep->navGps;
 
       for (auto itPoint = pointMap.cbegin(); itPoint != pointMap.cend(); ++itPoint) {
          const auto& point = itPoint.key();
