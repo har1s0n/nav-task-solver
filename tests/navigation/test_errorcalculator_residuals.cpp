@@ -337,3 +337,44 @@ TEST(ErrorCalculator_Residuals, NoInputsKeepsResiduals) {
               });
    expectKept("нет SP3", [](io::DataManager& dm, pipeline::Context&) { dm.sp3File_.reset(); });
 }
+
+// Пропуски без данных: NAV GPS нет — НКА GPS пропускаются, мастер-часы не применяются (итог R01 = невязка); эпоха 10:15 —
+// SP3 есть, NAV нет; 10:45 — SP3 нет; E01 (Galileo) — система вне GPS и ГЛОНАСС; точка p2 в положении R02 по SP3 —
+// нулевой LOS, других НКА у неё нет, записи точки нет (llh p2 — только ключ: GRID_POINT упорядочивается по llh).
+// Ожидания R01, R02 — docs/analysis/r7_residuals_expected.py (сценарий R7d)
+TEST(ErrorCalculator_Residuals, SkipsMissingDataWithoutGps) {
+   const Scenario             s;
+   io::DataManager            dm(io::DataManager::Config{});
+   pipeline::Context          ctx;
+   navsolver::ErrorCalculator ec;
+   const Satellite            E01{ 1, SatelliteSystem::TYPE::Galileo };
+   GRID_POINT                 p2;
+
+   fillInputs(s, dm, ctx);
+   dm.rinexGpsFile_.reset();
+
+   auto&                    sp3Recs = dm.sp3File_->records;
+   const sp3::SP3_RECORD    r01     = sp3Recs[s.t][s.R01];
+   const COORD_XYZ          r02Km   = sp3Recs[s.t][s.R02].coord;
+
+   sp3Recs[s.t][E01]              = sp3Rec(15000.0, -15000.0, 15000.0, 10.0);
+   sp3Recs[at("10:15:00")][s.R01] = r01;
+   p2.llh.latitude                = 1.0;
+   p2.ecef                        = COORD_XYZ(r02Km.x * 1000.0, r02Km.y * 1000.0, r02Km.z * 1000.0); // км → м, как в коде
+   ctx.visibleSats[s.t][s.p].append(E01);
+   ctx.visibleSats[s.t][p2]             = { s.R02 };
+   ctx.visibleSats[at("10:15:00")][s.p] = { s.R01 };
+   ctx.visibleSats[at("10:45:00")][s.p] = { s.R01 };
+
+   ec.computeResidualErrors(ctx);
+
+   ASSERT_EQ(ctx.residualErrors.keys(), QList<QDateTime>{ s.t });
+   ASSERT_EQ(ctx.residualErrors.value(s.t).size(), 1);
+   ASSERT_TRUE(ctx.residualErrors.value(s.t).contains(s.p));
+
+   auto rows = expectedRows(s);
+
+   rows.erase(rows.begin(), rows.begin() + 2); // G01, G03 — нет NAV GPS
+   rows[0].residual = -1.643094991930;         // R01: мастер-часы не применяются — итог = невязка
+   expectResiduals(ctx.residualErrors.value(s.t).value(s.p), rows);
+}
