@@ -276,3 +276,32 @@ TEST(ErrorCalculator_Residuals, AntennaModelZeroPcoSkipsUnresolvedSvn) {
    rows.pop_back(); // R02 — нет метаданных PRN → SVN, пропущен
    expectResiduals(ctx.residualErrors.value(s.t).value(s.p), rows);
 }
+
+// Только LT и RRC = 0: FC сценария заменены — G01 без FC (только LT); G03 — две FC через 0,4 с (интервал в целых
+// секундах — 0, не больше порога 0,5 с [ТП] → RRC = 0); R01 — одна FC (предыдущей нет → RRC = 0); R02 — без СДКМ.
+// ΔSP3 и координаты — как без замены FC; ΔSDCM и итог — docs/analysis/r7_residuals_expected.py (сценарий R7g),
+// формулы — в комментарии к expectedRows
+TEST(ErrorCalculator_Residuals, LtOnlyAndZeroRrc) {
+   const Scenario             s;
+   io::DataManager            dm(io::DataManager::Config{});
+   pipeline::Context          ctx;
+   navsolver::ErrorCalculator ec;
+
+   fillInputs(s, dm, ctx);
+
+   auto& st = dm.sbasStore_;
+
+   st.parsed_[MESSAGE_TYPE::FAST_CORRECTIONS_1].clear();
+   addFast(st, at("10:29:54"), 0, { { 2, -0.40 } });
+   addFast(st, at("10:29:54").addMSecs(400), 1, { { 2, -0.43 }, { 3, -0.86 } });
+   st.buildCorrectionIndex();
+
+   ec.computeResidualErrors(ctx);
+
+   auto rows = expectedRows(s);
+
+   rows[0].deltaSdcm = -0.154531183092; rows[0].residual = 0.991718295709;  // G01: только LT
+   rows[1].deltaSdcm = 0.43;            rows[1].residual = -0.991718295709; // G03: PRC без RRC
+   rows[2].deltaSdcm = 1.214961364814;  rows[2].residual = -1.010199192581; // R01: LT и PRC без RRC
+   expectResiduals(ctx.residualErrors.value(s.t).value(s.p), rows);
+}
