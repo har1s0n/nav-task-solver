@@ -921,6 +921,152 @@ static inline std::optional<EpochInputs> epochInputs(const ResidualInputs& in, c
    return EpochInputs{ &sp3BySat, navRecsGps, navGlo, navGps };
 }
 
+// Невязка НКА до мастер-часов: режим СДКМ, ΔSP3, ΔSDCM, невязка ΔSP3 − ΔSDCM, положение НКА по SP3 (ФЦА), м
+struct TempResidual {
+   Satellite sat;
+   SbasMode  mode{ SbasMode::None };
+
+   double deltaSp3{ qQNaN() };
+   double deltaSdcm{ qQNaN() };
+
+   double    residualRaw{ qQNaN() };
+   COORD_XYZ satEcef{};
+};
+
+// Запись NAV НКА в эпохах NAV эпохи: ГЛОНАСС — navGlo, GPS — navGps; прочие системы — нет (без счётчика); нет эпохи NAV
+// системы или записи НКА в ней — нет, счётчик satsMissingNav
+static inline const rinex::NAV_RECORD* navRecordFor(const Satellite& sat, const EpochInputs& ep, Stats& st) {
+   const NavEpoch& navGlo = ep.navGlo;
+   const NavEpoch& navGps = ep.navGps;
+
+   const QMap<Satellite, rinex::NAV_RECORD>* navBySat = nullptr;
+
+   if (sat.getSystem() == SatelliteSystem::TYPE::GLONASS) {
+      navBySat = navGlo.bySat;
+   } else if (sat.getSystem() == SatelliteSystem::TYPE::GPS) {
+      navBySat = navGps.bySat;
+   } else {
+      return nullptr;
+   }
+
+   if (!navBySat) {
+      ++st.satsMissingNav;
+      return nullptr;
+   }
+
+   const auto itNavSat = navBySat->constFind(sat);
+
+   if (itNavSat == navBySat->cend()) {
+      ++st.satsMissingNav;
+      return nullptr;
+   }
+
+   return &itNavSat.value();
+}
+
+// Входы невязки НКА до часов: запись SP3, запись NAV (для GPS — после замены по IODE LT), эпоха NAV ГЛОНАСС, PRC и LT
+// стора, положение по SP3 (ЦМ → ФЦА), бортовые координаты, орт LOS
+struct SatInputs {
+   const sp3::SP3_RECORD*                     sp3Rec;
+   rinex::NAV_RECORD                          navRec;
+   QDateTime                                  navEpochPicked;
+   std::optional<double>                      prc;
+   std::optional<io::LongTermCorrectionEntry> lt;
+   COORD_XYZ                                  r_sp3_pc;
+   COORD_XYZ                                  nav_m;
+   COORD_XYZ                                  los;
+};
+
+// Входы невязки НКА на эпоху и точку; без записи SP3 или NAV, при отказе модели антенн или нулевом LOS — пусто; порядок
+// счётчиков и строк лога прежний
+static inline std::optional<SatInputs> satInputs(const EpochInputs&                  ep,
+                                                 const io::SBASCorrectionStore&      sbas,
+                                                 const antex::SatelliteAntennaModel* antennaModel,
+                                                 const Satellite&                    sat,
+                                                 const QDateTime&                    epoch,
+                                                 const COORD_XYZ&                    r_obs,
+                                                 bool                                firstPoint,
+                                                 Stats&                              st) {
+   const auto&     sp3BySat   = *ep.sp3BySat;
+   const auto*     navRecsGps = ep.navRecsGps;
+   const NavEpoch& navGlo     = ep.navGlo;
+
+   const auto itSp3Sat = sp3BySat.constFind(sat);
+
+   if (itSp3Sat == sp3BySat.cend()) {
+      return std::nullopt;
+   }
+
+   const rinex::NAV_RECORD* navRecPtr = navRecordFor(sat, ep, st);
+
+   if (!navRecPtr) {
+      return std::nullopt;
+   }
+
+   const auto& sp3Rec       = itSp3Sat.value();
+   rinex::NAV_RECORD navRec = *navRecPtr;
+
+   const QDateTime navEpochPicked =
+      (sat.getSystem() == SatelliteSystem::TYPE::GLONASS) ? navGlo.epoch : QDateTime{};
+
+   auto prc = sbas.fastPrc_m(sat, epoch);
+
+   const auto lt = selectLongTerm(sbas, navRecsGps, sat, epoch, navRec, st);
+
+   const auto pcOpt = sp3PhaseCenter(antennaModel, sat, epoch, sp3Rec, r_obs, firstPoint);
+
+   if (!pcOpt) {
+      return std::nullopt;
+   }
+
+   const COORD_XYZ& r_sp3_pc = *pcOpt;
+
+   const COORD_XYZ nav_m = broadcastCoord_m(navRec, sat, navEpochPicked, epoch);
+
+   const auto losOpt = unitLos(r_sp3_pc, r_obs);
+
+   if (!losOpt) {
+      return std::nullopt;
+   }
+
+   const COORD_XYZ& los = *losOpt;
+
+   return SatInputs{ &sp3Rec, navRec, navEpochPicked, prc, lt, r_sp3_pc, nav_m, los };
+}
+
+// Невязка НКА до мастер-часов по входам и часам L1 (SP3 и бортовым); строки [EC][SBAS_DIAG] и [EC][BIND] — первая точка
+// эпохи, НКА с СДКМ
+static inline TempResidual satResidual(const io::SBASCorrectionStore& sbas,
+                                       const Satellite&               sat,
+                                       const QDateTime&               epoch,
+                                       const SatInputs&               in,
+                                       double                         clkSp3L1,
+                                       double                         clkNavL1,
+                                       bool                           firstPoint,
+                                       Stats&                         st) {
+   const auto& [sp3Rec, navRec, navEpochPicked, prc, lt, r_sp3_pc, nav_m, los] = in;
+
+   const auto [orbitProj_m, clkTerm_m, deltaSp3_m] = computeDeltaSp3(r_sp3_pc, nav_m, los, clkSp3L1, clkNavL1);
+
+   const auto [sbasMode, prc_m, rrc_m, dr_los_m, dt_lt_m, deltaSdcm_m, residualRaw_m] =
+      computeDeltaSdcm(sbas, sat, epoch, prc, lt, los, deltaSp3_m, st);
+
+   if ((sbasMode != SbasMode::None) && firstPoint) {
+      logSbasDiag(epoch, sat, sbasMode, orbitProj_m, clkTerm_m, dr_los_m, dt_lt_m, prc_m, deltaSp3_m,
+                  deltaSdcm_m, residualRaw_m);
+      logBind(sbas, sat, epoch, navRec, navEpochPicked, lt);
+   }
+
+   return TempResidual{
+      .sat         = sat,
+      .mode        = sbasMode,
+      .deltaSp3    = deltaSp3_m,
+      .deltaSdcm   = deltaSdcm_m,
+      .residualRaw = residualRaw_m,
+      .satEcef     = r_sp3_pc
+   };
+}
+
 bool navsolver::ErrorCalculator::execute(pipeline::Context& ctx) {
    if (!ctx.dm || ctx.gridPoints.isEmpty() || ctx.visibleSats.isEmpty()) {
       qWarning() << "[ErrorCalculator] Недостаточно данных для расчета.";
@@ -946,22 +1092,6 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
 
    qint64 dcbMissing = 0;
 
-   struct TempResidual {
-      Satellite sat;
-      SbasMode  mode{ SbasMode::None };
-
-      double deltaSp3{ qQNaN() };
-      double deltaSdcm{ qQNaN() };
-
-      double prc{ 0.0 };
-      double rrc{ 0.0 };
-      double drLos{ 0.0 };
-      double dtLt{ 0.0 };
-
-      double    residualRaw{ qQNaN() };
-      COORD_XYZ satEcef{};
-   };
-
    for (auto itEpoch = ctx.visibleSats.cbegin(); itEpoch != ctx.visibleSats.cend(); ++itEpoch) {
       ++st.epochsTotal;
 
@@ -974,14 +1104,10 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
          continue;
       }
 
-      const auto&     sp3BySat   = *ep->sp3BySat;
-      const auto*     navRecsGps = ep->navRecsGps;
-      const NavEpoch& navGlo     = ep->navGlo;
-      const NavEpoch& navGps     = ep->navGps;
-
       for (auto itPoint = pointMap.cbegin(); itPoint != pointMap.cend(); ++itPoint) {
          const auto& point = itPoint.key();
          const auto& sats  = itPoint.value();
+         const bool firstPoint = (itPoint == pointMap.cbegin());
 
          if (sats.isEmpty()) {
             continue;
@@ -995,89 +1121,19 @@ void navsolver::ErrorCalculator::computeResidualErrors(pipeline::Context& ctx) {
          const COORD_XYZ r_obs = point.ecef;
 
          for (const auto& sat : sats) {
-            const auto itSp3Sat = sp3BySat.constFind(sat);
+            const auto in = satInputs(*ep, sbas, ctx.dm->getAntennaModel(), sat, epoch, r_obs, firstPoint, st);
 
-            if (itSp3Sat == sp3BySat.cend()) {
+            if (!in) {
                continue;
             }
 
-            const QMap<Satellite, rinex::NAV_RECORD>* navBySat = nullptr;
-
-            if (sat.getSystem() == SatelliteSystem::TYPE::GLONASS) {
-               navBySat = navGlo.bySat;
-            } else if (sat.getSystem() == SatelliteSystem::TYPE::GPS) {
-               navBySat = navGps.bySat;
-            } else {
-               continue;
-            }
-
-            if (!navBySat) {
-               ++st.satsMissingNav;
-               continue;
-            }
-
-            const auto itNavSat = navBySat->constFind(sat);
-
-            if (itNavSat == navBySat->cend()) {
-               ++st.satsMissingNav;
-               continue;
-            }
-
-            const auto& sp3Rec       = itSp3Sat.value();
-            rinex::NAV_RECORD navRec = itNavSat.value();
-
-            const QDateTime navEpochPicked =
-               (sat.getSystem() == SatelliteSystem::TYPE::GLONASS) ? navGlo.epoch : QDateTime{};
-
-            auto prc = sbas.fastPrc_m(sat, epoch);
-
-            const auto lt = selectLongTerm(sbas, navRecsGps, sat, epoch, navRec, st);
-
-            const auto pcOpt = sp3PhaseCenter(ctx.dm->getAntennaModel(), sat, epoch, sp3Rec, r_obs,
-                                              itPoint == pointMap.cbegin());
-
-            if (!pcOpt) {
-               continue;
-            }
-
-            const COORD_XYZ& r_sp3_pc = *pcOpt;
-
-            const COORD_XYZ nav_m = broadcastCoord_m(navRec, sat, navEpochPicked, epoch);
-
-            const auto losOpt = unitLos(r_sp3_pc, r_obs);
-
-            if (!losOpt) {
-               continue;
-            }
-
-            const COORD_XYZ& los = *losOpt;
+            const auto& sp3Rec = *in->sp3Rec;
+            const auto& navRec = in->navRec;
 
             const double clkSp3L1 = correctSp3ClockL3toL1(ctx, sat, epoch, sp3Rec.clock, navRec.TGD, &dcbMissing);
             const double clkNavL1 = computeBroadcastClockL1(sat, navRec, epoch);
 
-            const auto [orbitProj_m, clkTerm_m, deltaSp3_m] = computeDeltaSp3(r_sp3_pc, nav_m, los, clkSp3L1, clkNavL1);
-
-            const auto [sbasMode, prc_m, rrc_m, dr_los_m, dt_lt_m, deltaSdcm_m, residualRaw_m] =
-               computeDeltaSdcm(sbas, sat, epoch, prc, lt, los, deltaSp3_m, st);
-
-            if ((sbasMode != SbasMode::None) && (itPoint == pointMap.cbegin())) {
-               logSbasDiag(epoch, sat, sbasMode, orbitProj_m, clkTerm_m, dr_los_m, dt_lt_m, prc_m, deltaSp3_m,
-                           deltaSdcm_m, residualRaw_m);
-               logBind(sbas, sat, epoch, navRec, navEpochPicked, lt);
-            }
-
-            temp.push_back(TempResidual{
-               .sat         = sat,
-               .mode        = sbasMode,
-               .deltaSp3    = deltaSp3_m,
-               .deltaSdcm   = deltaSdcm_m,
-               .prc         = prc_m,
-               .rrc         = rrc_m,
-               .drLos       = dr_los_m,
-               .dtLt        = dt_lt_m,
-               .residualRaw = residualRaw_m,
-               .satEcef     = r_sp3_pc
-            });
+            temp.push_back(satResidual(sbas, sat, epoch, *in, clkSp3L1, clkNavL1, firstPoint, st));
          }
 
          if (temp.isEmpty()) {
