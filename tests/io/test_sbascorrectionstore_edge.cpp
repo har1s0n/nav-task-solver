@@ -6,6 +6,8 @@
 #undef private
 
 #include <inav/SBAS>
+#include <QStringList>
+#include <QtGlobal>
 #include <memory>
 
 using namespace io;
@@ -35,22 +37,18 @@ struct IonoNode {
    bool   noMt26{ false };
 };
 
-// Один снимок MT18 (узлы с номерами 1..N подряд, IODI = 1) и одно MT26 с точками 1..N, кроме узлов noMt26, —
-// порядковые номера «1» маски совпадают с номерами узлов (ИКД СДКМ, 7.9.1); затем построение индексов стора
-static void loadIonoGrid(SBASCorrectionStore& st, int band, const QVector<IonoNode>& nodes) {
-   auto igp18 = makeMsg<MSG_IONOSPHERIC_GRID_POINT_MASK> ("2025-01-01 00:00:00");
-   auto igp26 = makeMsg<MSG_IONOSPHERIC_DELAY_CORRECTIONS> ("2025-01-01 00:00:30");
+// MT26 (IODI = 1) с точками 1..N, кроме узлов noMt26: k-я точка — k-й узел списка, порядковые номера «1» маски
+// снимка MT18 из loadIonoGrid совпадают с номерами узлов (ИКД СДКМ, 7.9.1)
+static std::shared_ptr<MSG_IONOSPHERIC_DELAY_CORRECTIONS> makeMt26(const char*              t,
+                                                                   int                      band,
+                                                                   const QVector<IonoNode>& nodes) {
+   auto igp26 = makeMsg<MSG_IONOSPHERIC_DELAY_CORRECTIONS> (t);
 
-   igp18->idBand     = band; igp18->iod = 1;
    igp26->numberBand = band; igp26->idBand = 0; igp26->iod = 1;
 
    int k = 1;
 
    for (const auto& node : nodes) {
-      MSG_IONOSPHERIC_GRID_POINT_MASK::NODE_GRID n;
-      n.idPoint = k; n.lat = node.lat; n.lon = node.lon;
-      igp18->coordinatesRange.push_back(n);
-
       if (!node.noMt26) {
          MSG_IONOSPHERIC_DELAY_CORRECTIONS::BlockPoint b;
          b.idPoint           = k; b.igp = node.delay_m; b.sigma_give = node.var_m2;
@@ -59,10 +57,66 @@ static void loadIonoGrid(SBASCorrectionStore& st, int band, const QVector<IonoNo
       }
       ++k;
    }
+   return igp26;
+}
+
+// Один снимок MT18 (узлы с номерами 1..N подряд, IODI = 1) и одно MT26 в 00:00:30 (makeMt26); затем построение
+// индексов стора
+static void loadIonoGrid(SBASCorrectionStore& st, int band, const QVector<IonoNode>& nodes) {
+   auto igp18 = makeMsg<MSG_IONOSPHERIC_GRID_POINT_MASK> ("2025-01-01 00:00:00");
+
+   igp18->idBand = band; igp18->iod = 1;
+
+   int k = 1;
+
+   for (const auto& node : nodes) {
+      MSG_IONOSPHERIC_GRID_POINT_MASK::NODE_GRID n;
+      n.idPoint = k; n.lat = node.lat; n.lon = node.lon;
+      igp18->coordinatesRange.push_back(n);
+      ++k;
+   }
    st.parsed_[MESSAGE_TYPE::IONOSPHERIC_GRID_POINT_MASK].push_back(igp18);
-   st.parsed_[MESSAGE_TYPE::IONOSPHERIC_DELAY_CORRECTIONS].push_back(igp26);
+   st.parsed_[MESSAGE_TYPE::IONOSPHERIC_DELAY_CORRECTIONS].push_back(makeMt26("2025-01-01 00:00:30", band, nodes));
    st.buildCorrectionIndex();
 }
+
+// Перехват сообщений qDebug на время жизни объекта: строка [STORE][IONO_CELL] — диагностика выбора клетки стором
+class DebugCapture {
+public:
+   DebugCapture() : previous_(qInstallMessageHandler(&DebugCapture::handle)) {
+      lines().clear();
+   }
+
+   ~DebugCapture() {
+      qInstallMessageHandler(previous_);
+   }
+
+   DebugCapture(const DebugCapture&)            = delete;
+   DebugCapture& operator=(const DebugCapture&) = delete;
+
+   // Первое перехваченное сообщение, которое начинается с tag; пустая строка, если такого нет
+   QString first(const QString& tag) const {
+      for (const auto& line : lines()) {
+         if (line.startsWith(tag)) {
+            return line;
+         }
+      }
+      return {};
+   }
+
+private:
+   static QStringList& lines() {
+      static QStringList captured;
+
+      return captured;
+   }
+
+   static void handle(QtMsgType, const QMessageLogContext&, const QString& msg) {
+      lines().append(msg);
+   }
+
+   QtMessageHandler previous_;
+};
 
 // ---------- PRN: правая граница исключается ----------
 TEST(SBASCorrectionStore_Edge, PRNMaskBoundaryExclusiveRight) {
@@ -490,9 +544,13 @@ TEST(SBASCorrectionStore_Edge, Iono_IppAbove75_NoCorrection) {
 // Клетка 40–45N × 60–65E с узлом 45N 65E (corner) и полная клетка 40–50N × 60–70E вокруг IPP 44N 64E. Контроль
 // для IPP 41N 61E (И.18): xpp = ypp = 0,2 → W1(45N 60E) = 0,2, W2(40N 60E) = 0,6, W3(40N 65E) = 0,2; τ = 1,60 м,
 // σ²_UIVE (И.36) = 0,46 м² (вручную, Decimal). С узлом 45N 65E по (И.15) вышло бы 3,44 м и 0,792 м²
+static QVector<IonoNode> gridWithCorner(const IonoNode& corner) {
+   return { { 40, 60, 1.0, 0.4 }, { 40, 65, 2.0, 0.5 }, { 45, 60, 3.0, 0.6 }, corner,
+            { 40, 70, 20.0, 5.0 }, { 50, 60, 30.0, 5.0 }, { 50, 70, 40.0, 5.0 } };
+}
+
 static void loadGridWithCorner(SBASCorrectionStore& st, const IonoNode& corner) {
-   loadIonoGrid(st, 6, { { 40, 60, 1.0, 0.4 }, { 40, 65, 2.0, 0.5 }, { 45, 60, 3.0, 0.6 }, corner,
-                         { 40, 70, 20.0, 5.0 }, { 50, 60, 30.0, 5.0 }, { 50, 70, 40.0, 5.0 } });
+   loadIonoGrid(st, 6, gridWithCorner(corner));
 }
 
 // ---------- IONO: «Нет мониторинга» у одного из четырёх выбранных — 3-точечная интерполяция, только если IPP внутри
@@ -603,6 +661,64 @@ TEST(SBASCorrectionStore_Edge, Iono_EqualDistanceCells_SmallerLonFirst) {
    ASSERT_TRUE(east.ionoVerticalAt(ippLat, ippLon, T("2025-01-01 00:01:00"), vd, var));
    EXPECT_NEAR(vd,  4.0,  1e-12);
    EXPECT_NEAR(var, 0.40, 1e-12);
+}
+
+// ---------- IONO: у узла маски последняя запись MT26 истекла — как «Нет мониторинга» ([ТП], решение 2026-11-23);
+// статус EXP — в строке [STORE][IONO_CELL] ----------
+TEST(SBASCorrectionStore_Edge, Iono_ExpiredCorner_AsNotMonitored) {
+   SBASCorrectionStore st;
+   IonoNode            corner{ 45, 65, 50.0, 9.0 };
+
+   loadGridWithCorner(st, corner);
+
+   // Второе MT26 в 00:12:00 — без узла 45N 65E: его запись от 00:00:30 действует 600 с (ИКД СДКМ, табл. Г.2) и в
+   // 00:13:00 истекла; снимок маски действует до 00:22:00 (последнее сообщение + 600 с)
+   corner.noMt26 = true;
+   st.parsed_[MESSAGE_TYPE::IONOSPHERIC_DELAY_CORRECTIONS].push_back(
+      makeMt26("2025-01-01 00:12:00", 6, gridWithCorner(corner)));
+   st.buildCorrectionIndex();
+
+   // IPP 41N 61E — 3-точечная интерполяция по трём остальным узлам клетки: τ = 1,60 м, σ²_UIVE (И.36) = 0,46 м² —
+   // docs/analysis/r8_iono_expected.py (сценарий EXP, Decimal)
+   double vd = 0.0, var = 0.0;
+   {
+      DebugCapture log;
+
+      ASSERT_TRUE(st.ionoVerticalAt(qDegreesToRadians(41.0), qDegreesToRadians(61.0),
+                                    T("2025-01-01 00:13:00"), vd, var));
+
+      const QString line = log.first("[STORE][IONO_CELL]");
+      EXPECT_TRUE(line.contains("c4=(45.0,65.0,EXP)")) << line.toStdString();
+   }
+   EXPECT_NEAR(vd,  1.60, 1e-12);
+   EXPECT_NEAR(var, 0.46, 1e-12);
+
+   // IPP 44N 64E — вне треугольника, поправки нет; к клетке 10×10° выбор не переходит
+   EXPECT_FALSE(st.ionoVerticalAt(qDegreesToRadians(44.0), qDegreesToRadians(64.0),
+                                  T("2025-01-01 00:13:00"), vd, var));
+}
+
+// ---------- IONO: клетка через 180° — x по И.16 с учётом разрыва долготы; долготы углов в строке [STORE][IONO_CELL] —
+// в [−180°, 180°) ----------
+TEST(SBASCorrectionStore_Edge, Iono_Antimeridian_Cell5x10) {
+   SBASCorrectionStore st;
+
+   loadIonoGrid(st, 0, { { 60, 175, 1.0, 0.1 }, { 60, -175, 2.0, 0.2 },
+                         { 65, 175, 4.0, 0.4 }, { 65, -175, 8.0, 0.8 } });
+
+   // IPP (62N, 178W): клетка 5° × 10° — 60–65N × 175E–175W (И.3.2.1); x = 0,7, y = 0,4 (И.16); τ = 3,74 м,
+   // σ²_UIVE (И.36) = 0,374 м² — docs/analysis/r8_iono_expected.py (сценарий AM, Decimal)
+   double       vd = 0.0, var = 0.0;
+   DebugCapture log;
+
+   ASSERT_TRUE(st.ionoVerticalAt(qDegreesToRadians(62.0), qDegreesToRadians(-178.0),
+                                 T("2025-01-01 00:01:00"), vd, var));
+   EXPECT_NEAR(vd,  3.74,  1e-12);
+   EXPECT_NEAR(var, 0.374, 1e-12);
+
+   const QString line = log.first("[STORE][IONO_CELL]");
+   EXPECT_TRUE(line.contains("c1=(60.0,175.0,OK) c2=(60.0,-175.0,OK) c3=(65.0,175.0,OK) c4=(65.0,-175.0,OK) cell=5x10"))
+      << line.toStdString();
 }
 
 // ---------- LongTerm: выбор по смене FAST IODP ----------
