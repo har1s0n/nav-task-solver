@@ -534,6 +534,77 @@ TEST(SBASCorrectionStore_Edge, Iono_MaskNodeWithoutMt26_AsNotMonitored) {
                                   T("2025-01-01 00:01:00"), vd, var));
 }
 
+// ---------- IONO: три узла клетки без ЮЗ, ЮВ или СЗ — 3-точечная интерполяция, если IPP внутри их треугольника, иначе
+// поправки нет (ИКД СДКМ, И.3.2.1, шаги 2, 5; И.3.3.1, рис. И.4) ----------
+TEST(SBASCorrectionStore_Edge, Iono_TriangleOrientations) {
+   // Клетка 10–15N × 20–25E; IPP внутри — x = 0,2, y = 0,4 от вершины прямого угла (И.16, И.18); τ и σ²_UIVE (И.36) —
+   // docs/analysis/r8_iono_expected.py (сценарий TRI, Decimal), без кода стора
+   const IonoNode sw{ 10, 20, 1.0, 0.1 }, se{ 10, 25, 2.0, 0.2 }, nw{ 15, 20, 4.0, 0.4 }, ne{ 15, 25, 8.0, 0.8 };
+
+   struct Case {
+      const char*       name;
+      QVector<IonoNode> nodes;
+      double            inLat, inLon, delay_m, var_m2, outLat, outLon;
+   };
+
+   const Case cases[] = {
+      { "без ЮЗ", { se, nw, ne }, 13.0, 24.0, 4.8, 0.48, 11.0, 21.0 },
+      { "без ЮВ", { sw, nw, ne }, 13.0, 21.0, 3.6, 0.36, 11.0, 24.0 },
+      { "без СЗ", { sw, se, ne }, 12.0, 24.0, 4.2, 0.42, 14.0, 21.0 }
+   };
+
+   for (const auto& c : cases) {
+      SCOPED_TRACE(c.name);
+      SBASCorrectionStore st;
+
+      loadIonoGrid(st, 0, c.nodes);
+
+      double vd = 0.0, var = 0.0;
+      ASSERT_TRUE(st.ionoVerticalAt(qDegreesToRadians(c.inLat), qDegreesToRadians(c.inLon),
+                                    T("2025-01-01 00:01:00"), vd, var));
+      EXPECT_NEAR(vd,  c.delay_m, 1e-12);
+      EXPECT_NEAR(var, c.var_m2,  1e-12);
+      EXPECT_FALSE(st.ionoVerticalAt(qDegreesToRadians(c.outLat), qDegreesToRadians(c.outLon),
+                                     T("2025-01-01 00:01:00"), vd, var));
+   }
+}
+
+// ---------- IONO: клетки на равном удалении от IPP при одной широте — первой берётся западная (ИКД СДКМ, И.3.2.1;
+// порядок при равенстве — [ТП], решение 2026-11-23) ----------
+TEST(SBASCorrectionStore_Edge, Iono_EqualDistanceCells_SmallerLonFirst) {
+   // Полные клетки 10–15N × 40–45E и 45–50E; IPP (12N, 45E) на общем меридиане — центры удалены одинаково
+   // (45° переводится в радианы и обратно без округления); «Не использовать» у узла выбранной клетки — поправки
+   // нет (И.3.3.1)
+   const auto gridWithDoNotUse = [](int dnuLon) {
+      QVector<IonoNode> nodes = { { 10, 40, 1.0, 0.1 }, { 10, 45, 2.0, 0.2 }, { 10, 50, 4.0, 0.4 },
+                                  { 15, 40, 3.0, 0.3 }, { 15, 45, 7.0, 0.7 }, { 15, 50, 5.0, 0.5 } };
+
+      for (auto& n : nodes) {
+         n.doNotUse = (n.lat == 10) && (n.lon == dnuLon);
+      }
+      return nodes;
+   };
+   const double ippLat = qDegreesToRadians(12.0);
+   const double ippLon = qDegreesToRadians(45.0);
+   double       vd     = 0.0, var = 0.0;
+
+   // «Не использовать» у узла 10N 40E западной клетки — поправки нет, хотя восточная клетка годна
+   SBASCorrectionStore west;
+
+   loadIonoGrid(west, 0, gridWithDoNotUse(40));
+   EXPECT_FALSE(west.ionoVerticalAt(ippLat, ippLon, T("2025-01-01 00:01:00"), vd, var));
+
+   // «Не использовать» у узла 10N 50E восточной клетки — поправка по западной: x = 1, y = 0,4 (И.16);
+   // W1(15N 45E) = 0,4, W4(10N 45E) = 0,6 (И.15); τ = 4,0 м, σ²_UIVE (И.36) = 0,40 м² — r8_iono_expected.py
+   // (сценарий EQD, Decimal)
+   SBASCorrectionStore east;
+
+   loadIonoGrid(east, 0, gridWithDoNotUse(50));
+   ASSERT_TRUE(east.ionoVerticalAt(ippLat, ippLon, T("2025-01-01 00:01:00"), vd, var));
+   EXPECT_NEAR(vd,  4.0,  1e-12);
+   EXPECT_NEAR(var, 0.40, 1e-12);
+}
+
 // ---------- LongTerm: выбор по смене FAST IODP ----------
 TEST(SBASCorrectionStore_Edge, LongTerm_SelectByFastIodpChange) {
    SBASCorrectionStore st;
